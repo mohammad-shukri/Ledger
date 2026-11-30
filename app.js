@@ -1,0 +1,606 @@
+"use strict";
+/* Flat Ledger. Talks directly to Supabase Auth and REST. All access rules are enforced by the database. */
+const CFG = window.LEDGER_CONFIG || {};
+const BASE = String(CFG.url || "").replace(/\/+$/, "");
+const STORE = "flat-ledger-session";
+const $app = document.getElementById("app");
+const $sheet = document.getElementById("sheet");
+let session = null, data = null, isOwner = false, refreshing = null;
+const ui = { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0 };
+
+/* ---------- DOM helper: text is always inserted as text, never as HTML ---------- */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "value" || k === "checked") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const fmt = (n, d = 2) => n === null || n === undefined ? "—" :
+  Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const num = (text, cls) => h("span", { class: "num " + (cls || "") }, text);
+const unit = c => c === "XAU21" ? "g" : c;
+const money = (n, c) => num(fmt(n, c === "XAU21" ? 3 : c === "SYP" ? 0 + (Number(n) % 1 ? 2 : 0) : 2) + " " + unit(c));
+const KINDS = { cost: "Cost", funding: "Funding", refund: "Refund", gold: "Gold repayment" };
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+function toast(msg) {
+  const t = document.getElementById("toast"); t.textContent = msg; t.className = "show";
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "", 3500);
+}
+
+/* ---------- Session and API ---------- */
+function saveSession(s) {
+  session = s;
+  try { s ? localStorage.setItem(STORE, JSON.stringify(s)) : localStorage.removeItem(STORE); } catch (e) { /* storage blocked */ }
+}
+function loadSession() { try { return JSON.parse(localStorage.getItem(STORE)); } catch (e) { return null; } }
+async function call(path, { method = "GET", body, token, headers = {} } = {}) {
+  const hd = { apikey: CFG.key, ...headers };
+  if (token) hd.Authorization = "Bearer " + token;
+  if (body !== undefined) hd["Content-Type"] = "application/json";
+  let res;
+  try { res = await fetch(BASE + path, { method, headers: hd, cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch (e) { throw Object.assign(new Error("Cannot reach the server. Check your internet connection and config.js."), { status: 0 }); }
+  const text = await res.text();
+  let json = null; try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+  if (!res.ok) {
+    const msg = json && (json.message || json.msg || json.error_description || json.error) || ("Request failed (" + res.status + ")");
+    throw Object.assign(new Error(msg), { status: res.status });
+  }
+  return json;
+}
+function toSession(r) {
+  return { access_token: r.access_token, refresh_token: r.refresh_token, email: r.user && r.user.email,
+           expires_at: Date.now() + (r.expires_in || 3600) * 1000 };
+}
+async function refresh() {
+  if (!refreshing) refreshing = (async () => {
+    // another open tab may already have renewed the session
+    const other = loadSession();
+    if (other && other.access_token !== session.access_token && other.expires_at > Date.now() + 60000) { session = other; return; }
+    try {
+      saveSession(toSession(await call("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: session.refresh_token } })));
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) { signOut(false); throw new Error("Your session ended. Please sign in again."); }
+      throw e;
+    }
+  })().finally(() => refreshing = null);
+  return refreshing;
+}
+async function api(path, opts = {}) {
+  if (!session) throw new Error("Please sign in again.");
+  if (session.expires_at < Date.now() + 60000) await refresh();
+  try { return await call(path, { ...opts, token: session.access_token }); }
+  catch (e) {
+    if (e.status !== 401) throw e;
+    await refresh();
+    return call(path, { ...opts, token: session.access_token });
+  }
+}
+async function all(table, query) {          // reads every row, 1000 at a time
+  const out = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await api(`/rest/v1/${table}?${query}&limit=1000&offset=${offset}`);
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+}
+const write = (table, method, body, filter) =>
+  api(`/rest/v1/${table}${filter ? "?" + filter : ""}`, { method, body, headers: { Prefer: "return=representation" } })
+    .then(rows => {
+      if (!rows || !rows.length) throw new Error("Nothing was changed. You may not have permission.");
+      return rows;
+    });
+
+async function loadData() {
+  const [owner, ledgers, balances, statement, summary, accounts, rates, extra] = await Promise.all([
+    api("/rest/v1/rpc/is_owner", { method: "POST", body: {} }),
+    all("ledgers", "select=*&order=created_at.asc,name.asc"),
+    all("v_balances", "select=*&order=ledger.asc"),
+    all("v_statement", "select=*&order=txn_date.desc,day_order.desc,id.desc"),
+    all("v_cost_summary", "select=*&order=ledger_id.asc,code.asc"),
+    all("cost_accounts", "select=*&order=code.asc"),
+    all("exchange_rates", "select=*&order=rate_date.desc"),
+    all("transactions", "select=id,txn_date,ledger_id,cost_account_id,direction,currency_code,amount,description,original_note,old_row_no,review_flag,voided_at&order=txn_date.desc,day_order.desc,id.desc")
+  ]);
+  isOwner = owner === true;
+  data = { ledgers, balances, statement, summary, accounts, rates,
+           extra: new Map(extra.map(x => [x.id, x])), voided: extra.filter(x => x.voided_at) };
+  if (!ledgers.some(l => l.id === ui.flat)) ui.flat = ledgers.length ? ledgers[0].id : null;
+}
+async function reload(message) {
+  try { await loadData(); render(); if (message) toast(message); }
+  catch (e) { if (session) toast(e.message); }
+}
+
+/* ---------- Sign in / out ---------- */
+function showLogin(msg) {
+  if ($sheet.open) $sheet.close();
+  const email = h("input", { type: "email", id: "email", autocomplete: "username", required: true });
+  const pass = h("input", { type: "password", id: "password", autocomplete: "current-password", required: true });
+  const err = h("p", { class: "error", role: "alert" }, msg || "");
+  const btn = h("button", { class: "primary", type: "submit" }, "Sign in");
+  $app.replaceChildren(h("form", { class: "login", onsubmit: async e => {
+    e.preventDefault(); err.textContent = ""; btn.disabled = true;
+    try {
+      saveSession(toSession(await call("/auth/v1/token?grant_type=password", { method: "POST", body: { email: email.value.trim(), password: pass.value } })));
+      await start();
+    } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
+  } }, h("h1", {}, "Flat Ledger"), h("p", { class: "muted" }, "Sign in with the account created for you."),
+    h("label", { for: "email" }, "Email"), email, h("label", { for: "password" }, "Password"), pass, btn, err));
+}
+function signOut(tellServer = true) {
+  if (tellServer && session) call("/auth/v1/logout?scope=local", { method: "POST", token: session.access_token }).catch(() => {});
+  saveSession(null); data = null; isOwner = false;
+  Object.assign(ui, { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0 });
+  showLogin();
+}
+async function start() {
+  $app.replaceChildren(h("p", { class: "center muted" }, "Loading…"));
+  try { await loadData(); render(); }
+  catch (e) {
+    if (!session) return showLogin(e.message);
+    $app.replaceChildren(h("div", { class: "login" }, h("p", { class: "error" }, e.message),
+      h("button", { class: "primary", onclick: start }, "Try again"), h("button", { onclick: () => signOut() }, "Sign out")));
+  }
+}
+
+/* ---------- Layout ---------- */
+const TABS = [["balances", "Balances"], ["statement", "Statement"], ["costs", "Costs"], ["rates", "Rates"], ["charts", "Charts"]];
+function render() {
+  if (!data) return;
+  const views = { balances: viewBalances, statement: viewStatement, costs: viewCosts, rates: viewRates, charts: viewCharts };
+  chartDraws = [];
+  $app.replaceChildren(
+    h("header", {}, h("div", {}, h("h1", {}, "Flat Ledger", !isOwner && h("span", { class: "badge" }, "View only"))),
+      h("div", {}, h("button", { onclick: () => reload("Updated") }, "Refresh"), " ", h("button", { onclick: menu }, "Menu"))),
+    h("nav", { "aria-label": "Sections" }, TABS.map(([id, label]) => h("button", {
+      "aria-current": ui.tab === id ? "page" : null,
+      onclick: () => { ui.tab = id; render(); scrollTo(0, 0); } }, label))),
+    h("main", {}, views[ui.tab]()));
+  chartDraws.forEach(draw => draw());            // charts need their real width, so draw once on screen
+  if (isOwner && ui.tab === "rates") $app.append(h("button", { class: "primary fab", onclick: () => rateForm() }, "+ Rate"));
+  else if (isOwner && ui.tab !== "charts" && data.ledgers.length) $app.append(h("button", { class: "primary fab", onclick: () => txnForm() }, "+ Transaction"));
+}
+const noFlats = () => h("div", { class: "card" }, isOwner ?
+  [h("p", {}, "There are no flats yet. Run the data import, or add a flat."), h("button", { class: "primary", onclick: flatForm }, "Add a flat")] :
+  h("p", {}, "No flats have been shared with you yet. Ask the owner for access."));
+const flatChips = () => h("div", { class: "chips" }, data.ledgers.map(l => h("button", {
+  "aria-pressed": String(ui.flat === l.id), dir: "auto",
+  onclick: () => { ui.flat = l.id; ui.limit = 50; render(); } }, l.name)));
+const pairs = list => h("dl", {}, list.filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+
+/* ---------- Balances ---------- */
+function goldWords(g) { return g < -0.00005 ? "Gold repaid in advance" : "Gold owed"; }
+function viewBalances() {
+  if (!data.ledgers.length) return noFlats();
+  const price = data.rates.find(r => r.usd_per_gram_21k && r.rate_date <= today());
+  const worth = g => price && g > 0 ? h("div", { class: "small muted" }, "About ", num(fmt(g * price.usd_per_gram_21k) + " USD"), ` at the ${price.rate_date} gold price`) : null;
+  let total = 0, fund = 0;
+  const cards = data.ledgers.map(l => {
+    const b = data.balances.find(x => x.ledger_id === l.id) || { gold_owed_g: 0, unused_funding_usd: 0 };
+    const rows = data.statement.filter(r => r.ledger_id === l.id);
+    const sum = (f, v) => rows.filter(f).reduce((s, r) => s + Number(v(r) || 0), 0);
+    const g = Number(b.gold_owed_g); total += g; fund += Number(b.unused_funding_usd);
+    return h("section", { class: "card" }, h("h2", { dir: "auto" }, l.name),
+      h("div", { class: "goldbox" }, h("div", { class: "small" }, goldWords(g)), h("div", { class: "big goldtext" }, num(fmt(Math.abs(g)) + " g")), worth(g)),
+      pairs([
+        ["Unused funding", money(b.unused_funding_usd, "USD")],
+        ["Funding received", money(sum(r => r.kind === "funding", r => r.eq_usd), "USD")],
+        ["Costs after refunds", money(sum(r => r.kind === "cost", r => r.eq_usd) - sum(r => r.kind === "refund", r => r.eq_usd), "USD")],
+        ["Gold sold", num(fmt(sum(() => true, r => r.gold_sold_g)) + " g")],
+        ["Gold repaid", num(fmt(sum(() => true, r => r.gold_repaid_g)) + " g")]]),
+      h("div", { class: "actions" }, h("button", { onclick: () => { ui.flat = l.id; ui.tab = "statement"; render(); scrollTo(0, 0); } }, "Open statement")));
+  });
+  return [data.ledgers.length > 1 && h("section", { class: "card" }, h("div", { class: "small muted" }, "All flats shown here: " + goldWords(total).toLowerCase()),
+    h("div", { class: "big goldtext" }, num(fmt(Math.abs(total)) + " g")), worth(total),
+    pairs([["Unused funding (stays with its own flat)", money(fund, "USD")]])), h("div", { class: "cards" }, cards)];
+}
+
+/* ---------- Statement ---------- */
+function filteredRows() {
+  const q = ui.q.trim().toLowerCase();
+  return data.statement.filter(r => r.ledger_id === ui.flat && (!ui.type || r.kind === ui.type) &&
+    (!ui.account || r.cost_account_id === ui.account) &&
+    (!q || [r.description, r.account, r.account_code, r.txn_date, String(r.amount), accName(r.cost_account_id)].join(" ").toLowerCase().includes(q)));
+}
+const accById = id => data.accounts.find(a => a.id === id) || {};
+const accName = id => accById(id).name_ar || accById(id).name || "";
+const signClass = kind => kind === "cost" ? "bad" : "good";
+function itemFor(r) {
+  return h("button", { class: "item", onclick: () => detail(r) },
+    h("div", { class: "row" },
+      h("div", {}, h("div", { class: "small muted" }, num(r.txn_date), " · ", r.account),
+        h("div", { dir: "auto" }, r.description || accName(r.cost_account_id))),
+      h("div", { class: "end" }, h("strong", { class: signClass(r.kind) }, money(r.amount, r.currency_code)),
+        h("div", { class: "small muted" }, KINDS[r.kind]))),
+    h("div", { class: "row small" },
+      h("div", { class: "goldtext" }, Number(r.gold_sold_g) > 0 ? ["Gold sold ", num(fmt(r.gold_sold_g, 3) + " g")] : ""),
+      h("div", { class: "end muted" }, "Owed after ", num(fmt(r.gold_owed_g) + " g"))));
+}
+function viewStatement() {
+  if (!data.ledgers.length) return noFlats();
+  const list = h("div");
+  const draw = () => {
+    const rows = filteredRows();
+    const voided = isOwner && ui.voided ? data.voided.filter(v => v.ledger_id === ui.flat) : [];
+    list.replaceChildren(...[
+      h("p", { class: "small muted" }, `${rows.length} transactions, newest first`),
+      ...rows.slice(0, ui.limit).map(itemFor),
+      rows.length > ui.limit && h("button", { onclick: () => { ui.limit += 100; draw(); } }, "Show more"),
+      !rows.length && h("p", { class: "center muted" }, "No transactions match."),
+      voided.length && h("h3", {}, "Cancelled"),
+      ...voided.map(v => h("button", { class: "item void", onclick: () => voidedDetail(v) },
+        h("div", { class: "row" }, h("div", { dir: "auto" }, v.txn_date + " · " + (v.description || accName(v.cost_account_id))), h("div", { class: "end" }, money(v.amount, v.currency_code)))))
+    ].filter(Boolean));
+  };
+  const reset = (k, v) => { ui[k] = v; ui.limit = 50; draw(); };
+  const used = new Set(data.statement.filter(r => r.ledger_id === ui.flat).map(r => r.cost_account_id));
+  if (ui.account && !used.has(ui.account)) ui.account = "";
+  const opt = (v, label, cur) => h("option", { value: v, selected: v === cur }, label);
+  const filters = h("div", { class: "filters" },
+    h("input", { type: "search", placeholder: "Search note, date or amount", "aria-label": "Search", value: ui.q, oninput: e => reset("q", e.target.value) }),
+    h("select", { "aria-label": "Type", onchange: e => reset("type", e.target.value) }, opt("", "All types", ui.type), Object.entries(KINDS).map(([k, v]) => opt(k, v, ui.type))),
+    h("select", { "aria-label": "Account", onchange: e => reset("account", e.target.value) }, opt("", "All accounts", ui.account),
+      data.accounts.filter(a => used.has(a.id)).map(a => opt(a.id, a.code + " " + a.name, ui.account))));
+  draw();
+  return [flatChips(), filters,
+    h("div", { class: "actions" }, h("button", { onclick: exportCsv }, "Download CSV")),
+    isOwner && h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.voided, onchange: e => { ui.voided = e.target.checked; draw(); } }), "Show cancelled"),
+    list];
+}
+function exportCsv() {
+  const cols = ["txn_date", "ledger", "account_code", "account", "kind", "description", "currency_code", "amount", "eq_usd", "eq_syp", "eq_gold_g", "fund_after_usd", "gold_sold_g", "gold_repaid_g", "gold_owed_g"];
+  const cell = v => {
+    let s = v === null || v === undefined ? "" : String(v);
+    if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;      // stop spreadsheet formulas
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const rows = filteredRows().slice().reverse();
+  const csv = "﻿" + [cols.join(","), ...rows.map(r => cols.map(c => cell(r[c])).join(","))].join("\r\n");
+  const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })), download: `statement-${today()}.csv` });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- Dialog helpers ---------- */
+function openSheet(title, ...content) {
+  $sheet.replaceChildren(h("div", { class: "row" }, h("h2", { dir: "auto" }, title), h("button", { type: "button", onclick: () => $sheet.close() }, "Close")), ...content.flat().filter(Boolean));
+  if (!$sheet.open) $sheet.showModal();
+  $sheet.scrollTop = 0;
+}
+function formSheet(title, fields, saveLabel, onSave) {
+  const err = h("p", { class: "error", role: "alert" });
+  const btn = h("button", { class: "primary", type: "submit" }, saveLabel);
+  openSheet(title, h("form", { novalidate: true, onsubmit: async e => {
+    e.preventDefault(); if (btn.disabled) return;
+    err.textContent = ""; btn.disabled = true;
+    try {
+      const message = await onSave();
+      if (message !== false) { $sheet.close(); await reload(message); }
+    } catch (ex) { err.textContent = ex.message; }
+    btn.disabled = false;
+  } }, fields, err, h("div", { class: "actions" }, btn)));
+}
+function field(label, control) {
+  const id = "f" + (field.n = (field.n || 0) + 1);
+  control.id = id;
+  return h("div", {}, h("label", { for: id }, label), control);
+}
+function parseAmount(text, decimals, name) {
+  let s = String(text).trim().replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x660).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x6f0).replace(/٫/g, ".").replace(/٬/g, ",");
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, "");
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s) || !(Number(s) > 0)) throw new Error(`${name}: enter a number above zero. Use a point for decimals.`);
+  if ((s.split(".")[1] || "").length > decimals) throw new Error(`${name}: use up to ${decimals} decimal places.`);
+  return Number(s);
+}
+const numInput = v => h("input", { type: "text", inputmode: "decimal", autocomplete: "off", dir: "ltr", value: v === null || v === undefined ? "" : String(v) });
+const checkOldPounds = v => v >= 1000 || confirm(`SYP per USD is ${v}. This ledger uses OLD Syrian pounds (usually thousands per USD). Save this value anyway?`);
+
+/* ---------- Transaction detail and form ---------- */
+function detail(r) {
+  const x = data.extra.get(r.id) || {};
+  const ledger = data.ledgers.find(l => l.id === r.ledger_id) || {};
+  openSheet(KINDS[r.kind],
+    h("p", { dir: "auto" }, r.description || ""),
+    pairs([["Flat", h("span", { dir: "auto" }, ledger.name)], ["Date", num(r.txn_date)], ["Account", `${r.account_code} ${r.account}`],
+      ["Amount", money(r.amount, r.currency_code)], ["In USD", money(r.eq_usd, "USD")], ["In SYP (old)", money(r.eq_syp, "SYP")],
+      ["In 21k gold", num(fmt(r.eq_gold_g, 3) + " g")], ["Unused funding after", money(r.fund_after_usd, "USD")],
+      ["Gold sold by this entry", num(fmt(r.gold_sold_g, 3) + " g")], ["Gold owed after", num(fmt(r.gold_owed_g, 3) + " g")],
+      x.original_note && ["Original note", h("span", { dir: "auto" }, x.original_note)],
+      x.old_row_no && ["Old sheet row", num(String(x.old_row_no))],
+      x.review_flag && ["To check", h("span", { dir: "auto" }, x.review_flag)]]),
+    isOwner && h("div", { class: "actions" },
+      h("button", { class: "primary", onclick: () => txnForm(x) }, "Edit"),
+      h("button", { class: "danger", onclick: async () => {
+        if (!confirm("Cancel this transaction? It will no longer count in balances. You can restore it later.")) return;
+        try { await write("transactions", "PATCH", { voided_at: new Date().toISOString() }, "id=eq." + r.id); $sheet.close(); await reload("Transaction cancelled"); }
+        catch (e) { toast(e.message); }
+      } }, "Cancel transaction")));
+}
+function voidedDetail(v) {
+  const err = h("p", { class: "error", role: "alert" });
+  openSheet("Cancelled transaction", h("p", { dir: "auto" }, v.description || ""),
+    pairs([["Date", num(v.txn_date)], ["Account", accById(v.cost_account_id).name], ["Amount", money(v.amount, v.currency_code)]]), err,
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: async () => {
+      try { await write("transactions", "PATCH", { voided_at: null }, "id=eq." + v.id); $sheet.close(); await reload("Transaction restored"); }
+      catch (e) { err.textContent = e.message; }
+    } }, "Restore")));
+}
+function txnForm(old) {
+  const oldKind = old ? accById(old.cost_account_id).kind : "cost";
+  const option = (v, label, sel) => h("option", { value: v, selected: sel }, label);
+  const flat = h("select", {}, data.ledgers.map(l => option(l.id, l.name, l.id === (old ? old.ledger_id : ui.flat))));
+  const date = h("input", { type: "date", value: old ? old.txn_date : today(), required: true });
+  const kind = h("select", {}, Object.entries(KINDS).map(([k, v]) => option(k, v, k === oldKind)));
+  const account = h("select", {});
+  const currency = h("select", {});
+  const amount = numInput(old ? old.amount : "");
+  const note = h("textarea", { rows: 2, dir: "auto", value: old ? old.description || "" : "" });
+  const rateBox = h("div");
+  const rSyp = numInput(""), rGold = numInput("");
+  const rSypWrap = field("SYP per 1 USD (old pounds)", rSyp), rGoldWrap = field("USD per gram, 21k gold", rGold);
+
+  const fillAccounts = keep => {
+    const list = data.accounts.filter(a => a.kind === kind.value && a.is_postable && (a.is_active || (old && a.id === old.cost_account_id)));
+    account.replaceChildren(...(list.length > 1 ? [option("", "Choose an account", !keep)] : []),
+      ...list.map(a => option(a.id, `${a.code} ${a.name_ar || a.name} — ${a.name}`, a.id === keep)));
+    const codes = kind.value === "gold" ? ["XAU21"] : ["USD", "SYP"];
+    const was = currency.value || (old && old.currency_code);
+    currency.replaceChildren(...codes.map(c => option(c, c === "XAU21" ? "21k gold (grams)" : c === "SYP" ? "SYP (old pounds)" : "USD", c === was)));
+  };
+  const missing = rates => {
+    const r = rates.find(x => x.rate_date === date.value) || null;
+    return { row: r, syp: currency.value === "SYP" && !(r && r.syp_per_usd), gold: kind.value === "cost" && !(r && r.usd_per_gram_21k) };
+  };
+  const showRates = () => {
+    const m = date.value ? missing(data.rates) : { syp: false, gold: false };
+    rateBox.replaceChildren(...(m.syp || m.gold ? [h("div", { class: "notice" },
+      h("strong", {}, `Rate needed for ${date.value}`), h("div", { class: "small" }, "Enter the actual rate for this date. The transaction cannot be saved without it."),
+      m.syp ? rSypWrap : "", m.gold ? rGoldWrap : "")] : []));
+  };
+  kind.addEventListener("change", () => { fillAccounts(); showRates(); });
+  currency.addEventListener("change", showRates);
+  date.addEventListener("change", () => { rSyp.value = ""; rGold.value = ""; showRates(); });
+  fillAccounts(old && old.cost_account_id); showRates();
+
+  formSheet(old ? "Edit transaction" : "New transaction",
+    [field("Flat", flat), field("Date", date), field("Type", kind), field("Account", account), field("Currency", currency), field("Amount", amount), field("Description", note), rateBox],
+    "Save transaction", async () => {
+      if (!date.value) throw new Error("Choose a date.");
+      if (!account.value) throw new Error("Choose an account.");
+      const value = parseAmount(amount.value, currency.value === "XAU21" ? 6 : 2, "Amount");
+      data.rates = await all("exchange_rates", "select=*&order=rate_date.desc");   // newest, in case it changed
+      const m = missing(data.rates);
+      if (m.syp || m.gold) {
+        if ((m.syp && !rSyp.value.trim()) || (m.gold && !rGold.value.trim())) { showRates(); throw new Error(`Enter the missing rate for ${date.value}.`); }
+        const add = {};                         // only fills blanks; never replaces a saved rate
+        if (m.syp) { add.syp_per_usd = parseAmount(rSyp.value, 4, "SYP per USD"); if (!checkOldPounds(add.syp_per_usd)) return false; }
+        if (m.gold) add.usd_per_gram_21k = parseAmount(rGold.value, 4, "Gold price");
+        if (m.row) await write("exchange_rates", "PATCH", add, "rate_date=eq." + date.value);
+        else await write("exchange_rates", "POST", { rate_date: date.value, ...add });
+        data.rates = await all("exchange_rates", "select=*&order=rate_date.desc");
+        showRates();
+      }
+      const body = { txn_date: date.value, ledger_id: flat.value, cost_account_id: account.value,
+        direction: kind.value === "cost" ? "withdrawal" : "deposit", currency_code: currency.value, amount: value, description: note.value.trim() || null };
+      if (old) await write("transactions", "PATCH", body, "id=eq." + old.id);
+      else await write("transactions", "POST", body);
+      ui.flat = flat.value;
+      return "Transaction saved";
+    });
+}
+
+/* ---------- Costs ---------- */
+function viewCosts() {
+  if (!data.ledgers.length) return noFlats();
+  const rows = data.summary.filter(r => r.ledger_id === ui.flat)
+    .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  return [flatChips(), h("p", { class: "small muted" }, "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus."),
+    h("div", { class: "card" }, rows.length ? rows.map(r => h("div", { class: "tree d" + Math.min(r.code.split(".").length - 1, 3) },
+      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, r.code + " "), r.name), h("div", { class: "small muted", dir: "auto" }, accById(r.account_id).name_ar || "")),
+        h("div", { class: "end" }, h("strong", {}, money(r.total_eq_usd, "USD")), h("div", { class: "small goldtext" }, num(fmt(r.total_eq_gold_g) + " g")))),
+      h("div", { class: "small muted" }, "Paid: ", money(r.net_usd, "USD"), " + ", money(r.net_syp, "SYP"),
+        r.rows_missing_a_rate > 0 ? ` · ${r.rows_missing_a_rate} rows miss a rate, so a total may be incomplete` : ""))) : h("p", { class: "muted" }, "No costs yet."))];
+}
+
+/* ---------- Rates ---------- */
+function viewRates() {
+  return [h("p", { class: "small muted" }, "SYP is in old Syrian pounds. " + (isOwner ? "Tap a date to edit it. Changing a rate recalculates balances." : "")),
+    data.rates.map(r => h(isOwner ? "button" : "div", { class: "item", onclick: isOwner ? () => rateForm(r) : null },
+      h("strong", {}, num(r.rate_date)),
+      pairs([["SYP per USD", num(fmt(r.syp_per_usd))], ["USD per gram 21k", num(fmt(r.usd_per_gram_21k))], ["SYP per gram 21k", num(fmt(r.syp_per_gram_21k, 0))]]),
+      r.notes && h("div", { class: "small muted", dir: "auto" }, r.notes)))];
+}
+function rateForm(old) {
+  const date = h("input", { type: "date", value: old ? old.rate_date : today(), disabled: !!old });
+  const syp = numInput(old && old.syp_per_usd), gold = numInput(old && old.usd_per_gram_21k), sg = numInput(old && old.syp_per_gram_21k);
+  const note = h("textarea", { rows: 2, dir: "auto", value: old ? old.notes || "" : "" });
+  formSheet(old ? "Edit rate" : "New rate",
+    [field("Date", date), field("SYP per 1 USD (old pounds)", syp), field("USD per gram, 21k", gold), field("SYP per gram, 21k (optional)", sg), field("Note", note)],
+    "Save rate", async () => {
+      const opt = (el, d, name) => el.value.trim() ? parseAmount(el.value, d, name) : null;
+      const body = { syp_per_usd: opt(syp, 4, "SYP per USD"), usd_per_gram_21k: opt(gold, 4, "USD per gram"), syp_per_gram_21k: opt(sg, 2, "SYP per gram"), notes: note.value.trim() || null };
+      if (!date.value) throw new Error("Choose a date.");
+      if (!body.syp_per_usd && !body.usd_per_gram_21k) throw new Error("Enter SYP per USD or the USD gold price.");
+      if (body.syp_per_usd && !checkOldPounds(body.syp_per_usd)) return false;
+      if (old) await write("exchange_rates", "PATCH", body, "rate_date=eq." + old.rate_date);
+      else {
+        if (data.rates.some(r => r.rate_date === date.value)) throw new Error("This date already has a rate. Close this form and tap that date to edit it.");
+        await write("exchange_rates", "POST", { rate_date: date.value, ...body });
+      }
+      return "Rate saved";
+    });
+}
+
+/* ---------- Charts: one chart per rate, because their scales differ ---------- */
+let chartDraws = [];
+const SERIES = [
+  { key: "usd_per_gram_21k", title: "21k gold price", unit: "USD per gram", digits: 2 },
+  { key: "syp_per_usd", title: "US dollar rate", unit: "SYP (old) per 1 USD", digits: 0 },
+  { key: "syp_per_gram_21k", title: "21k gold price in pounds", unit: "SYP (old) per gram", digits: 0 }
+];
+const RANGES = [[0, "All"], [12, "12 months"], [6, "6 months"], [3, "3 months"]];
+const DAY = 86400000, GAP_DAYS = 30;
+const toTime = d => Date.parse(d + "T00:00:00Z");
+const isoDay = t => new Date(t).toISOString().slice(0, 10);
+const shortNum = v => Math.abs(v) >= 1e6 ? +(v / 1e6).toFixed(2) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toFixed(1) + "k" : String(+v.toFixed(2));
+function svg(tag, attrs, text) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function niceTicks(lo, hi, count) {
+  if (lo === hi) { const pad = Math.abs(lo) * 0.05 || 1; lo -= pad; hi += pad; }
+  const raw = (hi - lo) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v < Math.ceil(hi / step) * step + step / 2; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+function monthTicks(t0, t1, max) {
+  const start = new Date(t0), months = [];
+  for (let m = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)); +m <= t1; m.setUTCMonth(m.getUTCMonth() + 1)) months.push(+m);
+  const every = Math.max(1, Math.ceil(months.length / max));
+  return months.filter((_, i) => i % every === 0);
+}
+const monthName = t => new Date(t).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
+function windowStart(months, last) {
+  if (!months) return -Infinity;
+  const d = new Date(last), day = d.getUTCDate();
+  d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - months);
+  d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
+  return +d;
+}
+function chartCard(spec, points, t0, t1) {
+  const card = h("section", { class: "card chart", "data-series": spec.key }, h("h2", {}, spec.title), h("div", { class: "small muted" }, spec.unit));
+  if (!points.length) { card.append(h("p", { class: "muted" }, "No rates in this period.")); return card; }
+  const first = points[0], last = points[points.length - 1], values = points.map(p => p.v);
+  const change = (last.v / first.v - 1) * 100;
+  const readDate = h("span", { class: "muted" }), readValue = h("strong", { class: "readvalue" });
+  const holder = h("div", { class: "plot" });
+  card.append(h("div", { class: "readout", "aria-live": "polite" }, readValue, " ", readDate), holder,
+    h("div", { class: "small muted" }, points.length > 1 ? ["Change in this period: ", num((change >= 0 ? "+" : "") + fmt(change, 1) + "%"), " · "] : "",
+      "Low ", num(fmt(Math.min(...values), spec.digits)), " · High ", num(fmt(Math.max(...values), spec.digits)), ` · ${points.length} dates`));
+  const show = p => { readValue.replaceChildren(num(fmt(p.v, spec.digits))); readDate.replaceChildren(num(p.d)); };
+  show(last);
+  chartDraws.push(() => {
+    const W = Math.max(240, Math.floor(holder.clientWidth)), H = W > 560 ? 260 : 200;
+    const L = 46, R = 8, T = 8, B = 24;
+    const ticks = niceTicks(Math.min(...values), Math.max(...values), 4), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+    const span = Math.max(t1 - t0, DAY);
+    const x = t => t1 === t0 ? L + (W - L - R) / 2 : L + (t - t0) / span * (W - L - R);
+    const y = v => T + (y1 - v) / (y1 - y0) * (H - T - B);
+    const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: "img",
+      "aria-label": `${spec.title}, ${spec.unit}, ${first.d} to ${last.d}. Latest ${fmt(last.v, spec.digits)}. Use left and right arrow keys to read each date.` });
+    ticks.forEach(v => root.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }),
+      svg("text", { class: "axis", x: L - 6, y: y(v) + 4, "text-anchor": "end" }, shortNum(v))));
+    let marks = monthTicks(t0, t1, Math.max(2, Math.floor((W - L - R) / 70)));
+    if (!marks.length) marks = [t0];
+    marks.forEach(t => {
+      const px = x(t), anchor = px < L + 20 ? "start" : px > W - R - 20 ? "end" : "middle";
+      root.append(svg("text", { class: "axis", x: px, y: H - 6, "text-anchor": anchor }, monthName(t)));
+    });
+    // a long gap is drawn dashed, so it does not look like recorded history
+    const at_ = p => `${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`;
+    const longGap = i => i > 0 && i < points.length && points[i].t - points[i - 1].t > GAP_DAYS * DAY;
+    root.append(svg("path", { class: "line gap", d: points.map((p, i) => longGap(i) ? `M${at_(points[i - 1])}L${at_(p)}` : "").join("") }),
+      svg("path", { class: "line", d: points.map((p, i) => `${i && !longGap(i) ? "L" : "M"}${at_(p)}`).join("") }));
+    points.forEach((p, i) => {
+      if (points.length < 25 || longGap(i) || longGap(i + 1)) root.append(svg("circle", { class: "dot", cx: x(p.t), cy: y(p.v), r: 4 }));
+    });
+    const cross = svg("line", { class: "cross", y1: T, y2: H - B }), marker = svg("circle", { class: "dot marker", r: 5 });
+    root.append(cross, marker);
+    let at = points.length - 1;
+    const pick = i => {
+      at = Math.max(0, Math.min(points.length - 1, i));
+      const p = points[at];
+      cross.setAttribute("x1", x(p.t)); cross.setAttribute("x2", x(p.t));
+      marker.setAttribute("cx", x(p.t)); marker.setAttribute("cy", y(p.v));
+      show(p);
+    };
+    const nearest = e => {
+      const px = e.clientX - root.getBoundingClientRect().left;
+      let best = 0;
+      points.forEach((p, i) => { if (Math.abs(x(p.t) - px) < Math.abs(x(points[best].t) - px)) best = i; });
+      pick(best);
+    };
+    root.addEventListener("pointerdown", nearest);
+    root.addEventListener("pointermove", nearest);
+    root.addEventListener("keydown", e => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, Home: -points.length, End: points.length }[e.key];
+      if (step) { e.preventDefault(); pick(at + step); }
+    });
+    holder.replaceChildren(root);
+    pick(at);
+  });
+  return card;
+}
+function viewCharts() {
+  const rows = data.rates.slice().reverse();                      // oldest first
+  if (!rows.length) return h("div", { class: "card" }, h("p", {}, isOwner ? "There are no rates yet. Add them in the Rates tab." : "There are no rates to show yet."));
+  const t1 = toTime(rows[rows.length - 1].rate_date);
+  const from = windowStart(ui.range, t1);
+  const inRange = rows.filter(r => toTime(r.rate_date) >= from);
+  const t0 = toTime(inRange[0].rate_date);                        // all three charts share this time scale
+  return [h("div", { class: "chips", role: "group", "aria-label": "Period" }, RANGES.map(([m, label]) => h("button", {
+      "aria-pressed": String(ui.range === m), onclick: () => { ui.range = m; render(); } }, label))),
+    h("p", { class: "small muted" }, `${isoDay(t0)} to ${isoDay(t1)}. Tap or drag on a chart to read a date. A dashed line means no saved rate for more than 30 days. Lines between dates are not recorded rates. Periods count back from the latest saved rate. The Rates tab lists every value.`),
+    SERIES.map(s => chartCard(s, inRange.filter(r => r[s.key] !== null && r[s.key] !== undefined)
+      .map(r => ({ d: r.rate_date, t: toTime(r.rate_date), v: Number(r[s.key]) })), t0, t1))];
+}
+let resizeTimer, lastWidth = innerWidth;
+addEventListener("resize", () => {                                 // redraw when the phone is turned
+  if (innerWidth === lastWidth) return;
+  lastWidth = innerWidth;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (data && ui.tab === "charts") chartDraws.forEach(draw => draw()); }, 150);
+});
+
+/* ---------- Menu ---------- */
+function menu() {
+  openSheet("Menu", h("p", { class: "muted" }, "Signed in as " + (session.email || "")),
+    h("p", { class: "small muted" }, isOwner ? "Owner: you can add and change data." : "View only: you can see the flats shared with you."),
+    h("div", { class: "actions" }, isOwner && h("button", { onclick: flatForm }, "Add a flat"),
+      h("button", { onclick: passwordForm }, "Change password"),
+      h("button", { class: "danger", onclick: () => { $sheet.close(); signOut(); } }, "Sign out")));
+}
+function flatForm() {
+  const name = h("input", { type: "text", dir: "auto", maxlength: 100 });
+  formSheet("Add a flat", [field("Flat name", name)], "Add flat", async () => {
+    if (!name.value.trim()) throw new Error("Enter a name.");
+    const [row] = await write("ledgers", "POST", { name: name.value.trim() });
+    ui.flat = row.id;
+    return "Flat added";
+  });
+}
+function passwordForm() {
+  const a = h("input", { type: "password", autocomplete: "new-password" }), b = h("input", { type: "password", autocomplete: "new-password" });
+  formSheet("Change password", [field("New password", a), field("Repeat new password", b)], "Change password", async () => {
+    if (a.value.length < 8) throw new Error("Use at least 8 characters.");
+    if (a.value !== b.value) throw new Error("The two passwords are different.");
+    await api("/auth/v1/user", { method: "PUT", body: { password: a.value } });
+    return "Password changed";
+  });
+}
+
+/* ---------- Start ---------- */
+function keyProblem() {
+  const key = String(CFG.key || "");
+  if (!BASE || /YOUR-/.test(BASE + key) || !key) return "Open config.js and enter your Supabase project URL and publishable key.";
+  let role = "";
+  try { role = JSON.parse(atob(key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).role; } catch (e) { /* new-style key */ }
+  if (key.startsWith("sb_secret_") || role === "service_role")
+    return "STOP: config.js contains a SECRET key. Remove it, revoke or replace that key in Supabase, and use the publishable key. A secret key bypasses all access rules.";
+  return "";
+}
+if (keyProblem()) $app.replaceChildren(h("div", { class: "login" }, h("h1", {}, "Flat Ledger setup"), h("p", { class: "notice" }, keyProblem())));
+else { session = loadSession(); session ? start() : showLogin(); }
