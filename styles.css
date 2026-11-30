@@ -45,13 +45,20 @@ dt{color:var(--muted)}dd{margin:0;text-align:end;overflow-wrap:anywhere}
 .filters input{grid-column:1/-1}
 .row{display:flex;gap:.8rem;justify-content:space-between;align-items:flex-start}
 .item{display:block;width:100%;text-align:start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.7rem .8rem;margin-bottom:.5rem}
+.item.d1{margin-inline-start:.8rem;width:calc(100% - .8rem);padding-inline-start:.8rem}
+.item.d2{margin-inline-start:1.6rem;width:calc(100% - 1.6rem);padding-inline-start:.8rem}
+.item.d3{margin-inline-start:2.4rem;width:calc(100% - 2.4rem);padding-inline-start:.8rem}
+.item.d4{margin-inline-start:3rem;width:calc(100% - 3rem);padding-inline-start:.8rem}
+.item.d5{margin-inline-start:3.5rem;width:calc(100% - 3.5rem);padding-inline-start:.8rem}
+.item.d6{margin-inline-start:4rem;width:calc(100% - 4rem);padding-inline-start:.8rem}
 .item .row>div:first-child{min-width:0;overflow-wrap:anywhere}
 .item .end{text-align:end;flex:none}
 .item [dir=auto],.tree [dir=auto]{text-align:left}
 .item.void{opacity:.65;text-decoration:line-through}
 .tree{padding:.6rem 0;border-bottom:1px solid var(--line)}
 .tree:last-child{border-bottom:0}
-.d1{padding-inline-start:1rem}.d2{padding-inline-start:2rem}.d3{padding-inline-start:3rem}
+.d1{padding-inline-start:.9rem}.d2{padding-inline-start:1.8rem}.d3{padding-inline-start:2.7rem}
+.d4{padding-inline-start:3.4rem}.d5{padding-inline-start:4rem}.d6{padding-inline-start:4.5rem}
 .chart .readout{margin:.6rem 0 .2rem;min-height:1.9rem}
 .readvalue{font-size:1.35rem;margin-inline-end:.4rem}
 .plot{width:100%;min-width:0;margin-bottom:.3rem}
@@ -86,3 +93,4 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
   .filters{grid-template-columns:2fr 1fr 1fr}
   .filters input{grid-column:auto}
 }
+[hidden]{display:none!important}
