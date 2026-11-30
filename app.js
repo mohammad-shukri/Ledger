@@ -403,7 +403,7 @@ function viewCosts() {
   if (!data.ledgers.length) return noFlats();
   const rows = data.summary.filter(r => r.ledger_id === ui.flat)
     .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
-  return [flatChips(), isOwner && h("div", { class: "actions" }, h("button", { onclick: accountsSheet }, "Manage cost accounts")),
+  return [flatChips(), isOwner && h("div", { class: "actions" }, h("button", { onclick: accountsSheet }, "Manage accounts")),
     h("p", { class: "small muted" }, "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus."),
     h("div", { class: "card" }, rows.length ? rows.map(r => h("div", { class: "tree d" + depthClass(r.code) },
       h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, r.code + " "), r.name), h("div", { class: "small muted", dir: "auto" }, accById(r.account_id).name_ar || "")),
@@ -412,43 +412,59 @@ function viewCosts() {
         r.rows_missing_a_rate > 0 ? ` · ${r.rows_missing_a_rate} rows miss a rate, so a total may be incomplete` : ""))) : h("p", { class: "muted" }, "No costs yet."))];
 }
 
-/* ---------- Cost accounts (owner only; the database enforces the tree rules) ---------- */
+/* ---------- Accounts (owner only; the database enforces the tree rules) ---------- */
 const depthClass = code => Math.min(code.split(".").length - 1, 6);
 const byCode = (a, b) => a.code.localeCompare(b.code, undefined, { numeric: true });
-const costParents = () => data.accounts.filter(a => a.kind === "cost" && a.is_active).sort(byCode);
+const activeAccounts = () => data.accounts.filter(a => a.is_active).sort(byCode);
+// The type decides how amounts are counted. A sub-account keeps its parent's type (a refund may sit under costs).
+const kindsUnder = p => !p ? Object.keys(KINDS) : p.kind === "cost" ? ["cost", "refund"] : [p.kind];
+// the entry form needs at least one usable account of each type
+const canTurnOff = a => a.is_postable && (!a.is_active || data.accounts.some(x => x.id !== a.id && x.kind === a.kind && x.is_postable && x.is_active));
 const usedCount = id => Array.from(data.extra.values()).filter(t => t.cost_account_id === id).length;   // cancelled ones too
-function nextCode(parent) {
-  const used = data.accounts.filter(a => a.code.startsWith(parent.code + "."))
-    .map(a => a.code.slice(parent.code.length + 1)).filter(rest => /^\d+$/.test(rest)).map(Number);
-  return parent.code + "." + (Math.max(0, ...used) + 1);
+function nextCode(parent) {                     // no parent = a new main account
+  const prefix = parent ? parent.code + "." : "";
+  const used = data.accounts.filter(a => a.code.startsWith(prefix))
+    .map(a => a.code.slice(prefix.length)).filter(rest => /^\d+$/.test(rest)).map(Number);
+  return prefix + (Math.max(0, ...used) + 1);
 }
 function accountsSheet() {
-  openSheet("Cost accounts",
+  openSheet("Accounts",
     h("p", { class: "small muted" }, "You can have as many levels as you need. A group holds other accounts, and transactions go only to accounts that are not groups. Tap a line to rename it or to add an account under it."),
-    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => accountForm() }, "+ New cost account")),
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => accountForm() }, "+ New account")),
     h("div", {}, data.accounts.slice().sort(byCode).map(a => h("button", { class: "item d" + depthClass(a.code), onclick: () => accountForm(a) },
       h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, a.code + " "), a.name), a.name_ar && h("div", { class: "small muted", dir: "auto" }, a.name_ar)),
-        h("div", { class: "end small muted" }, !a.is_active ? "Off" : !a.is_postable ? "Group" : ""))))));
+        h("div", { class: "end small muted" }, h("div", {}, KINDS[a.kind]), !a.is_active ? "Off" : !a.is_postable ? "Group" : ""))))));
 }
 async function refreshAccounts() { data.accounts = await all("cost_accounts", "select=*&order=code.asc"); }
 function accountForm(old, under) {
   const name = h("input", { type: "text", maxlength: 100, dir: "auto", value: old ? old.name : "" });
   const nameAr = h("input", { type: "text", maxlength: 100, dir: "auto", value: old ? old.name_ar || "" : "" });
   const fields = [field("Name", name), field("Arabic name (optional)", nameAr)];
-  let parent, isGroup, active, firstName, firstAr;
+  let parent, isGroup, active, firstName, firstAr, type;
   if (old) {
-    // only cost accounts can be turned off: Funding, Refunds and Gold are needed by the entry form
-    if (old.is_postable && old.kind === "cost") {
+    if (canTurnOff(old)) {
       active = h("input", { type: "checkbox", checked: old.is_active });
       fields.push(h("label", { class: "check" }, active, "Available for new transactions"));
     }
-    fields.unshift(h("p", { class: "muted" }, `Code ${old.code}`));
-    if (old.kind === "cost" && old.is_active)
+    fields.unshift(h("p", { class: "muted" }, `Code ${old.code} · Type: ${KINDS[old.kind]}`));
+    if (old.is_active)
       fields.push(h("div", { class: "actions" }, h("button", { type: "button", onclick: () => accountForm(null, old.id) }, "+ Add account under this one")));
   } else {
-    const parents = costParents();
-    parent = h("select", {}, parents.map(p => h("option", { value: p.id, selected: p.id === under },
-      "\u00a0\u00a0".repeat(p.code.split(".").length - 1) + `${p.code} ${p.name}`)));
+    const parents = activeAccounts();
+    parent = h("select", {}, h("option", { value: "" }, "No parent (new main account)"),
+      parents.map(p => h("option", { value: p.id, selected: p.id === under },
+        "\u00a0\u00a0".repeat(p.code.split(".").length - 1) + `${p.code} ${p.name}`)));
+    type = h("select", {});
+    const typeBox = field("Type (decides how amounts are counted)", type);
+    const typeNote = h("p", { class: "small muted" });
+    const fillTypes = () => {
+      const p = parents.find(x => x.id === parent.value);
+      const options = kindsUnder(p), keep = p ? p.kind : (options.includes(type.value) ? type.value : "");
+      type.replaceChildren(...(p ? [] : [h("option", { value: "" }, "Choose a type")]),
+        ...options.map(k => h("option", { value: k, selected: k === keep }, KINDS[k])));
+      typeBox.hidden = options.length === 1;
+      typeNote.textContent = options.length === 1 ? `Type: ${KINDS[options[0]]}, the same as the account above.` : "";
+    };
     isGroup = h("input", { type: "checkbox" });
     const preview = h("p", { class: "small muted" });
     const note = h("p", {});
@@ -457,21 +473,21 @@ function accountForm(old, under) {
     const firstBox = h("div", { class: "notice" }, note, field("Sub-account for the existing transactions", firstName), field("Its Arabic name (optional)", firstAr));
     const show = () => {
       const p = parents.find(x => x.id === parent.value);
-      if (!p) return;
+      if (!p) { firstBox.hidden = true; preview.textContent = "New code: " + nextCode(null); return; }
       const count = p.is_postable ? usedCount(p.id) : 0;
       firstBox.hidden = !count;
       if (count) {
-        note.textContent = `${p.name} will become a group. Its ${count} transaction(s), including any cancelled ones, will move to a first sub-account (${p.code}.1). Balances and the group total stay the same.`;
+        note.textContent = `${p.name} will become a group. Its ${count} transaction(s), including any cancelled ones, will move to a first sub-account (${p.code}.1). Balances stay the same.`;
         firstName.value = `${p.name} - general`.slice(0, 100);
         firstAr.value = p.name_ar ? `${p.name_ar} - عام`.slice(0, 100) : "";
       }
       preview.textContent = "New code: " + (count ? p.code + ".2" : nextCode(p)) + (p.is_postable && !count ? ` (${p.name} will become a group)` : "");
     };
-    parent.addEventListener("change", show); show();
-    fields.unshift(field("Place under", parent), preview);
+    parent.addEventListener("change", () => { fillTypes(); show(); }); fillTypes(); show();
+    fields.unshift(field("Place under", parent), preview, typeBox, typeNote);
     fields.push(h("label", { class: "check" }, isGroup, "This is a group (it will hold other accounts)"), firstBox);
   }
-  formSheet(old ? "Edit cost account" : "New cost account", fields, old ? "Save changes" : "Add account", async () => {
+  formSheet(old ? "Edit account" : "New account", fields, old ? "Save changes" : "Add account", async () => {
     const body = { name: name.value.trim(), name_ar: nameAr.value.trim() || null };
     if (!body.name && body.name_ar) body.name = body.name_ar;
     if (!body.name) throw new Error("Enter a name.");
@@ -481,10 +497,12 @@ function accountForm(old, under) {
       return "Account saved";
     }
     await refreshAccounts();                    // so the new code is based on the latest list
-    const above = data.accounts.find(a => a.id === parent.value);
-    if (!above) throw new Error("Choose where to place the account.");
+    const above = parent.value ? data.accounts.find(a => a.id === parent.value) : null;
+    if (parent.value && !above) throw new Error("That account no longer exists. Close this form and tap Refresh.");
+    const kind = type.value;
+    if (!kind) throw new Error("Choose a type.");
     let code;
-    if (above.is_postable) {
+    if (above && above.is_postable) {
       // a normal account becomes a group: the database does all the steps together
       const count = usedCount(above.id);
       if (count && !firstName.value.trim() && !firstAr.value.trim()) throw new Error("Name the sub-account for the existing transactions.");
@@ -492,17 +510,17 @@ function accountForm(old, under) {
       try {
         code = await api("/rest/v1/rpc/add_sub_account", { method: "POST", body: {
           p_parent: above.id, p_name: body.name, p_name_ar: body.name_ar, p_is_group: isGroup.checked,
-          p_first_name: firstName.value.trim() || firstAr.value.trim() || null, p_first_name_ar: firstAr.value.trim() || null } });
+          p_first_name: firstName.value.trim() || firstAr.value.trim() || null, p_first_name_ar: firstAr.value.trim() || null, p_kind: kind } });
       } catch (e) {
         if (e.status === 404 || /could not find the function/i.test(e.message))
-          throw new Error("The database needs one update first: run ledger_update_v5_1.sql in Supabase SQL Editor, then try again.");
+          throw new Error("The database needs one update first: run ledger_update_v5_2.sql in Supabase SQL Editor, then try again.");
         throw e;
       }
       ui.account = "";
     } else {
       code = nextCode(above);
       try {
-        await write("cost_accounts", "POST", { ...body, code, kind: "cost", parent_id: above.id, is_postable: !isGroup.checked });
+        await write("cost_accounts", "POST", { ...body, code, kind, parent_id: above ? above.id : null, is_postable: !isGroup.checked });
       } catch (e) {
         if (/duplicate key/i.test(e.message)) throw new Error("That code was just used. Please try again.");
         throw e;
@@ -671,7 +689,7 @@ function menu() {
   openSheet("Menu", h("p", { class: "muted" }, "Signed in as " + (session.email || "")),
     h("p", { class: "small muted" }, isOwner ? "Owner: you can add and change data." : "View only: you can see the flats shared with you."),
     h("div", { class: "actions" }, isOwner && h("button", { onclick: flatForm }, "Add a flat"),
-      isOwner && h("button", { onclick: accountsSheet }, "Cost accounts"),
+      isOwner && h("button", { onclick: accountsSheet }, "Accounts"),
       h("button", { onclick: passwordForm }, "Change password"),
       h("button", { class: "danger", onclick: () => { $sheet.close(); signOut(); } }, "Sign out")));
 }
