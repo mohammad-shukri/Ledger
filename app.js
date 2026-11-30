@@ -403,12 +403,76 @@ function viewCosts() {
   if (!data.ledgers.length) return noFlats();
   const rows = data.summary.filter(r => r.ledger_id === ui.flat)
     .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
-  return [flatChips(), h("p", { class: "small muted" }, "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus."),
+  return [flatChips(), isOwner && h("div", { class: "actions" }, h("button", { onclick: accountsSheet }, "Manage cost accounts")),
+    h("p", { class: "small muted" }, "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus."),
     h("div", { class: "card" }, rows.length ? rows.map(r => h("div", { class: "tree d" + Math.min(r.code.split(".").length - 1, 3) },
       h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, r.code + " "), r.name), h("div", { class: "small muted", dir: "auto" }, accById(r.account_id).name_ar || "")),
         h("div", { class: "end" }, h("strong", {}, money(r.total_eq_usd, "USD")), h("div", { class: "small goldtext" }, num(fmt(r.total_eq_gold_g) + " g")))),
       h("div", { class: "small muted" }, "Paid: ", money(r.net_usd, "USD"), " + ", money(r.net_syp, "SYP"),
         r.rows_missing_a_rate > 0 ? ` · ${r.rows_missing_a_rate} rows miss a rate, so a total may be incomplete` : ""))) : h("p", { class: "muted" }, "No costs yet."))];
+}
+
+/* ---------- Cost accounts (owner only; the database enforces the tree rules) ---------- */
+const byCode = (a, b) => a.code.localeCompare(b.code, undefined, { numeric: true });
+const costGroups = () => data.accounts.filter(a => a.kind === "cost" && !a.is_postable && a.is_active).sort(byCode);
+function nextCode(parent) {
+  const used = data.accounts.filter(a => a.code.startsWith(parent.code + "."))
+    .map(a => a.code.slice(parent.code.length + 1)).filter(rest => /^\d+$/.test(rest)).map(Number);
+  return parent.code + "." + (Math.max(0, ...used) + 1);
+}
+function accountsSheet() {
+  openSheet("Cost accounts",
+    h("p", { class: "small muted" }, "A group holds other accounts. Transactions go only to accounts that are not groups. Tap a line to rename it or turn it off."),
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => accountForm() }, "+ New cost account")),
+    h("div", {}, data.accounts.slice().sort(byCode).map(a => h("button", { class: "item d" + Math.min(a.code.split(".").length - 1, 3), onclick: () => accountForm(a) },
+      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, a.code + " "), a.name), a.name_ar && h("div", { class: "small muted", dir: "auto" }, a.name_ar)),
+        h("div", { class: "end small muted" }, !a.is_active ? "Off" : !a.is_postable ? "Group" : ""))))));
+}
+async function refreshAccounts() { data.accounts = await all("cost_accounts", "select=*&order=code.asc"); }
+function accountForm(old) {
+  const name = h("input", { type: "text", maxlength: 100, dir: "auto", value: old ? old.name : "" });
+  const nameAr = h("input", { type: "text", maxlength: 100, dir: "auto", value: old ? old.name_ar || "" : "" });
+  const fields = [field("Name", name), field("Arabic name (optional)", nameAr)];
+  let parent, isGroup, active;
+  if (old) {
+    // only cost accounts can be turned off: Funding, Refunds and Gold are needed by the entry form
+    if (old.is_postable && old.kind === "cost") {
+      active = h("input", { type: "checkbox", checked: old.is_active });
+      fields.push(h("label", { class: "check" }, active, "Available for new transactions"));
+    }
+    fields.unshift(h("p", { class: "muted" }, `Code ${old.code}`));
+  } else {
+    const groups = costGroups();
+    parent = h("select", {}, groups.map(g => h("option", { value: g.id }, `${g.code} ${g.name}`)));
+    isGroup = h("input", { type: "checkbox" });
+    const preview = h("p", { class: "small muted" });
+    const show = () => { const g = groups.find(x => x.id === parent.value); preview.textContent = g ? "New code: " + nextCode(g) : ""; };
+    parent.addEventListener("change", show); show();
+    fields.unshift(field("Under group", parent), preview);
+    fields.push(h("label", { class: "check" }, isGroup, "This is a group (it will hold other accounts)"),
+      h("p", { class: "small muted" }, "Choose group or normal account carefully. The app cannot change this later."));
+  }
+  formSheet(old ? "Edit cost account" : "New cost account", fields, old ? "Save changes" : "Add account", async () => {
+    const body = { name: name.value.trim(), name_ar: nameAr.value.trim() || null };
+    if (!body.name && body.name_ar) body.name = body.name_ar;
+    if (!body.name) throw new Error("Enter a name.");
+    if (old) {
+      if (active) body.is_active = active.checked;
+      await write("cost_accounts", "PATCH", body, "id=eq." + old.id);
+      return "Account saved";
+    }
+    await refreshAccounts();                    // so the new code is based on the latest list
+    const group = data.accounts.find(a => a.id === parent.value);
+    if (!group) throw new Error("Choose a group.");
+    const code = nextCode(group);
+    try {
+      await write("cost_accounts", "POST", { ...body, code, kind: "cost", parent_id: group.id, is_postable: !isGroup.checked });
+    } catch (e) {
+      if (/duplicate key/i.test(e.message)) throw new Error("That code was just used. Please try again.");
+      throw e;
+    }
+    return `Account ${code} added`;
+  });
 }
 
 /* ---------- Rates ---------- */
@@ -570,6 +634,7 @@ function menu() {
   openSheet("Menu", h("p", { class: "muted" }, "Signed in as " + (session.email || "")),
     h("p", { class: "small muted" }, isOwner ? "Owner: you can add and change data." : "View only: you can see the flats shared with you."),
     h("div", { class: "actions" }, isOwner && h("button", { onclick: flatForm }, "Add a flat"),
+      isOwner && h("button", { onclick: accountsSheet }, "Cost accounts"),
       h("button", { onclick: passwordForm }, "Change password"),
       h("button", { class: "danger", onclick: () => { $sheet.close(); signOut(); } }, "Sign out")));
 }
