@@ -6,7 +6,8 @@ const STORE = "flat-ledger-session";
 const $app = document.getElementById("app");
 const $sheet = document.getElementById("sheet");
 let session = null, data = null, isOwner = false, refreshing = null;
-const ui = { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0 };
+const ui = { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0, picking: false, hideTotals: false };
+const picked = new Set();                          // ids of transactions ticked for a total
 
 /* ---------- DOM helper: text is always inserted as text, never as HTML ---------- */
 function h(tag, attrs, ...kids) {
@@ -140,7 +141,8 @@ function showLogin(msg) {
 function signOut(tellServer = true) {
   if (tellServer && session) call("/auth/v1/logout?scope=local", { method: "POST", token: session.access_token }).catch(() => {});
   saveSession(null); data = null; isOwner = false;
-  Object.assign(ui, { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0 });
+  Object.assign(ui, { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0, picking: false });
+  picked.clear();
   showLogin();
 }
 async function start() {
@@ -168,14 +170,14 @@ function render() {
     h("main", {}, views[ui.tab]()));
   chartDraws.forEach(draw => draw());            // charts need their real width, so draw once on screen
   if (isOwner && ui.tab === "rates") $app.append(h("button", { class: "primary fab", onclick: () => rateForm() }, "+ Rate"));
-  else if (isOwner && ui.tab !== "charts" && data.ledgers.length) $app.append(h("button", { class: "primary fab", onclick: () => txnForm() }, "+ Transaction"));
+  else if (isOwner && ui.tab !== "charts" && !(ui.tab === "statement" && ui.picking) && data.ledgers.length) $app.append(h("button", { class: "primary fab", onclick: () => txnForm() }, "+ Transaction"));
 }
 const noFlats = () => h("div", { class: "card" }, isOwner ?
   [h("p", {}, "There are no flats yet. Run the data import, or add a flat."), h("button", { class: "primary", onclick: flatForm }, "Add a flat")] :
   h("p", {}, "No flats have been shared with you yet. Ask the owner for access."));
 const flatChips = () => h("div", { class: "chips" }, data.ledgers.map(l => h("button", {
   "aria-pressed": String(ui.flat === l.id), dir: "auto",
-  onclick: () => { ui.flat = l.id; ui.limit = 50; render(); } }, l.name)));
+  onclick: () => { if (ui.flat !== l.id) picked.clear(); ui.flat = l.id; ui.limit = 50; render(); } }, l.name)));
 const pairs = list => h("dl", {}, list.filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
 /* ---------- Balances ---------- */
@@ -198,7 +200,7 @@ function viewBalances() {
         ["Costs after refunds", money(sum(r => r.kind === "cost", r => r.eq_usd) - sum(r => r.kind === "refund", r => r.eq_usd), "USD")],
         ["Gold sold", num(fmt(sum(() => true, r => r.gold_sold_g)) + " g")],
         ["Gold repaid", num(fmt(sum(() => true, r => r.gold_repaid_g)) + " g")]]),
-      h("div", { class: "actions" }, h("button", { onclick: () => { ui.flat = l.id; ui.tab = "statement"; render(); scrollTo(0, 0); } }, "Open statement")));
+      h("div", { class: "actions" }, h("button", { onclick: () => { if (ui.flat !== l.id) picked.clear(); ui.flat = l.id; ui.tab = "statement"; render(); scrollTo(0, 0); } }, "Open statement")));
   });
   return [data.ledgers.length > 1 && h("section", { class: "card" }, h("div", { class: "small muted" }, "All flats shown here: " + goldWords(total).toLowerCase()),
     h("div", { class: "big goldtext" }, num(fmt(Math.abs(total)) + " g")), worth(total),
@@ -215,9 +217,14 @@ function filteredRows() {
 const accById = id => data.accounts.find(a => a.id === id) || {};
 const accName = id => accById(id).name_ar || accById(id).name || "";
 const signClass = kind => kind === "cost" ? "bad" : "good";
-function itemFor(r) {
-  return h("button", { class: "item", onclick: () => detail(r) },
-    h("div", { class: "row" },
+function itemFor(r, onToggle) {
+  const box = ui.picking && h("span", { class: "tick", "aria-hidden": "true" });
+  const el = h("button", { class: "item", onclick: () => {
+      if (!ui.picking) return detail(r);
+      picked.has(r.id) ? picked.delete(r.id) : picked.add(r.id);
+      mark(); onToggle();
+    } },
+    h("div", { class: "row" }, box,
       h("div", {}, h("div", { class: "small muted" }, num(r.txn_date), " · ", r.account),
         h("div", { dir: "auto" }, r.description || accName(r.cost_account_id))),
       h("div", { class: "end" }, h("strong", { class: signClass(r.kind) }, money(r.amount, r.currency_code)),
@@ -225,22 +232,79 @@ function itemFor(r) {
     h("div", { class: "row small" },
       h("div", { class: "goldtext" }, Number(r.gold_sold_g) > 0 ? ["Gold sold ", num(fmt(r.gold_sold_g, 3) + " g")] : ""),
       h("div", { class: "end muted" }, "Owed after ", num(fmt(r.gold_owed_g) + " g"))));
+  function mark() {
+    if (!ui.picking) return;
+    const on = picked.has(r.id);
+    el.setAttribute("aria-pressed", String(on));
+    el.classList.toggle("picked", on);
+    box.textContent = on ? "✓" : "";
+  }
+  mark();
+  return el;
+}
+/* ---------- Totals of ticked transactions. Each one is converted at its own date's rate. ---------- */
+function totalsOf(rows) {
+  const add = (list, key) => {
+    const known = list.filter(r => r[key] !== null && r[key] !== undefined);
+    return { sum: known.reduce((s, r) => s + Number(r[key]), 0), missing: list.length - known.length };
+  };
+  const group = list => ({ count: list.length, usd: add(list, "eq_usd"), syp: add(list, "eq_syp"), gold: add(list, "eq_gold_g") });
+  const out = Object.keys(KINDS).map(k => ({ key: k, label: KINDS[k], ...group(rows.filter(r => r.kind === k)) })).filter(g => g.count);
+  const cost = out.find(g => g.key === "cost"), refund = out.find(g => g.key === "refund");
+  if (cost && refund) {                            // different types are never simply added together
+    const minus = k => ({ sum: cost[k].sum - refund[k].sum, missing: cost[k].missing + refund[k].missing });
+    out.push({ key: "net", label: "Costs minus refunds", count: cost.count + refund.count, usd: minus("usd"), syp: minus("syp"), gold: minus("gold") });
+  }
+  return out;
+}
+function totalsBlock(g) {
+  const value = (t, d, u) => [num(fmt(t.sum, d) + " " + u), t.missing ? h("div", { class: "small bad" }, `${t.missing} without a rate, not included`) : null];
+  return h("div", { class: "total", "data-total": g.key }, h("strong", {}, `${g.label} (${g.count})`),
+    pairs([["USD", value(g.usd, 2, "USD")], ["SYP (old)", value(g.syp, 0, "SYP")], ["21k gold", value(g.gold, 3, "g")]]));
 }
 function viewStatement() {
   if (!data.ledgers.length) return noFlats();
-  const list = h("div");
+  const list = h("div"), tools = h("div"), panel = h("section", { class: "totals", "aria-label": "Totals of selected transactions" });
+  const mine = () => data.statement.filter(r => r.ledger_id === ui.flat && picked.has(r.id));
+  const drawTotals = () => {
+    if (!ui.picking) return;
+    const chosen = mine(), shown = new Set(filteredRows().map(r => r.id));
+    const hidden = chosen.filter(r => !shown.has(r.id)).length;
+    const sold = chosen.reduce((s, r) => s + Number(r.gold_sold_g || 0), 0);
+    panel.replaceChildren(...[
+      h("div", { class: "row", "aria-live": "polite" }, h("strong", {}, `${chosen.length} selected`),
+        h("button", { class: "slim", "aria-expanded": String(!ui.hideTotals), onclick: () => { ui.hideTotals = !ui.hideTotals; drawTotals(); } }, ui.hideTotals ? "Show totals" : "Hide totals")),
+      hidden > 0 && h("div", { class: "small muted" }, `${hidden} hidden by search or filters, still counted`),
+      !chosen.length && h("p", { class: "small muted" }, "Tap transactions to add them up."),
+      ...totalsOf(chosen).map(totalsBlock),
+      sold > 0 && h("div", { class: "small goldtext" }, "Gold actually sold by these entries: ", num(fmt(sold, 3) + " g")),
+      chosen.length && h("p", { class: "small muted" }, "Each entry uses the rates of its own date. The 21k gold total is the value of the amounts, not the gold you owe.")
+    ].filter(Boolean).slice(0, ui.hideTotals ? (hidden > 0 ? 2 : 1) : undefined));
+  };
+  const drawTools = () => {
+    const button = (label, action, off) => h("button", { onclick: action, disabled: off }, label);
+    tools.replaceChildren(h("div", { class: "actions" }, ...(ui.picking ? [
+      button(`Select all ${filteredRows().length} shown`, () => { filteredRows().forEach(r => picked.add(r.id)); draw(); }, !filteredRows().length),
+      button("Clear", () => { picked.clear(); draw(); }),
+      button("Done", () => { ui.picking = false; picked.clear(); render(); })
+    ] : [
+      button("Select to add up", () => { ui.picking = true; render(); }),
+      button("Download CSV", exportCsv)
+    ])));
+  };
   const draw = () => {
     const rows = filteredRows();
-    const voided = isOwner && ui.voided ? data.voided.filter(v => v.ledger_id === ui.flat) : [];
+    const voided = isOwner && ui.voided && !ui.picking ? data.voided.filter(v => v.ledger_id === ui.flat) : [];
     list.replaceChildren(...[
       h("p", { class: "small muted" }, `${rows.length} transactions, newest first`),
-      ...rows.slice(0, ui.limit).map(itemFor),
+      ...rows.slice(0, ui.limit).map(r => itemFor(r, drawTotals)),
       rows.length > ui.limit && h("button", { onclick: () => { ui.limit += 100; draw(); } }, "Show more"),
       !rows.length && h("p", { class: "center muted" }, "No transactions match."),
       voided.length && h("h3", {}, "Cancelled"),
       ...voided.map(v => h("button", { class: "item void", onclick: () => voidedDetail(v) },
         h("div", { class: "row" }, h("div", { dir: "auto" }, v.txn_date + " · " + (v.description || accName(v.cost_account_id))), h("div", { class: "end" }, money(v.amount, v.currency_code)))))
     ].filter(Boolean));
+    drawTools(); drawTotals();
   };
   const reset = (k, v) => { ui[k] = v; ui.limit = 50; draw(); };
   const used = new Set(data.statement.filter(r => r.ledger_id === ui.flat).map(r => r.cost_account_id));
@@ -252,10 +316,9 @@ function viewStatement() {
     h("select", { "aria-label": "Account", onchange: e => reset("account", e.target.value) }, opt("", "All accounts", ui.account),
       data.accounts.filter(a => used.has(a.id)).map(a => opt(a.id, a.code + " " + a.name, ui.account))));
   draw();
-  return [flatChips(), filters,
-    h("div", { class: "actions" }, h("button", { onclick: exportCsv }, "Download CSV")),
-    isOwner && h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.voided, onchange: e => { ui.voided = e.target.checked; draw(); } }), "Show cancelled"),
-    list];
+  return [flatChips(), filters, tools,
+    isOwner && !ui.picking && h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.voided, onchange: e => { ui.voided = e.target.checked; draw(); } }), "Show cancelled"),
+    list, ui.picking && panel];
 }
 function exportCsv() {
   const cols = ["txn_date", "ledger", "account_code", "account", "kind", "description", "currency_code", "amount", "eq_usd", "eq_syp", "eq_gold_g", "fund_after_usd", "gold_sold_g", "gold_repaid_g", "gold_owed_g"];
@@ -304,6 +367,8 @@ function parseAmount(text, decimals, name) {
 const numInput = v => h("input", { type: "text", inputmode: "decimal", autocomplete: "off", dir: "ltr", value: v === null || v === undefined ? "" : String(v) });
 const checkOldPounds = v => v >= 1000 || confirm(`SYP per USD is ${v}. This ledger uses OLD Syrian pounds (usually thousands per USD). Save this value anyway?`);
 
+const checkOldGoldPounds = v => v >= 100000 || confirm(`SYP per gram is ${v}. This ledger uses OLD Syrian pounds (usually over a million per gram). Save this value anyway?`);
+
 /* ---------- Transaction detail and form ---------- */
 function detail(r) {
   const x = data.extra.get(r.id) || {};
@@ -345,8 +410,9 @@ function txnForm(old) {
   const amount = numInput(old ? old.amount : "");
   const note = h("textarea", { rows: 2, dir: "auto", value: old ? old.description || "" : "" });
   const rateBox = h("div");
-  const rSyp = numInput(""), rGold = numInput("");
+  const rSyp = numInput(""), rGold = numInput(""), rSypGold = numInput("");
   const rSypWrap = field("SYP per 1 USD (old pounds)", rSyp), rGoldWrap = field("USD per gram, 21k gold", rGold);
+  const rSypGoldWrap = field("SYP per gram, 21k gold (old pounds)", rSypGold);
 
   const fillAccounts = keep => {
     const list = data.accounts.filter(a => a.kind === kind.value && a.is_postable && (a.is_active || (old && a.id === old.cost_account_id)));
@@ -358,17 +424,19 @@ function txnForm(old) {
   };
   const missing = rates => {
     const r = rates.find(x => x.rate_date === date.value) || null;
-    return { row: r, syp: currency.value === "SYP" && !(r && r.syp_per_usd), gold: kind.value === "cost" && !(r && r.usd_per_gram_21k) };
+    return { row: r, syp: currency.value === "SYP" && !(r && r.syp_per_usd), // gold is sold at the price in the payment's own currency
+      gold: kind.value === "cost" && currency.value === "USD" && !(r && r.usd_per_gram_21k),
+      sypGold: kind.value === "cost" && currency.value === "SYP" && !(r && r.syp_per_gram_21k) };
   };
   const showRates = () => {
-    const m = date.value ? missing(data.rates) : { syp: false, gold: false };
-    rateBox.replaceChildren(...(m.syp || m.gold ? [h("div", { class: "notice" },
+    const m = date.value ? missing(data.rates) : { syp: false, gold: false, sypGold: false };
+    rateBox.replaceChildren(...(m.syp || m.gold || m.sypGold ? [h("div", { class: "notice" },
       h("strong", {}, `Rate needed for ${date.value}`), h("div", { class: "small" }, "Enter the actual rate for this date. The transaction cannot be saved without it."),
-      m.syp ? rSypWrap : "", m.gold ? rGoldWrap : "")] : []));
+      m.syp ? rSypWrap : "", m.gold ? rGoldWrap : "", m.sypGold ? rSypGoldWrap : "")] : []));
   };
   kind.addEventListener("change", () => { fillAccounts(); showRates(); });
   currency.addEventListener("change", showRates);
-  date.addEventListener("change", () => { rSyp.value = ""; rGold.value = ""; showRates(); });
+  date.addEventListener("change", () => { rSyp.value = ""; rGold.value = ""; rSypGold.value = ""; showRates(); });
   fillAccounts(old && old.cost_account_id); showRates();
 
   formSheet(old ? "Edit transaction" : "New transaction",
@@ -379,11 +447,12 @@ function txnForm(old) {
       const value = parseAmount(amount.value, currency.value === "XAU21" ? 6 : 2, "Amount");
       data.rates = await all("exchange_rates", "select=*&order=rate_date.desc");   // newest, in case it changed
       const m = missing(data.rates);
-      if (m.syp || m.gold) {
-        if ((m.syp && !rSyp.value.trim()) || (m.gold && !rGold.value.trim())) { showRates(); throw new Error(`Enter the missing rate for ${date.value}.`); }
+      if (m.syp || m.gold || m.sypGold) {
+        if ((m.syp && !rSyp.value.trim()) || (m.gold && !rGold.value.trim()) || (m.sypGold && !rSypGold.value.trim())) { showRates(); throw new Error(`Enter the missing rate for ${date.value}.`); }
         const add = {};                         // only fills blanks; never replaces a saved rate
         if (m.syp) { add.syp_per_usd = parseAmount(rSyp.value, 4, "SYP per USD"); if (!checkOldPounds(add.syp_per_usd)) return false; }
         if (m.gold) add.usd_per_gram_21k = parseAmount(rGold.value, 4, "Gold price");
+        if (m.sypGold) { add.syp_per_gram_21k = parseAmount(rSypGold.value, 2, "SYP per gram"); if (!checkOldGoldPounds(add.syp_per_gram_21k)) return false; }
         if (m.row) await write("exchange_rates", "PATCH", add, "rate_date=eq." + date.value);
         else await write("exchange_rates", "POST", { rate_date: date.value, ...add });
         data.rates = await all("exchange_rates", "select=*&order=rate_date.desc");
@@ -532,7 +601,7 @@ function accountForm(old, under) {
 
 /* ---------- Rates ---------- */
 function viewRates() {
-  return [h("p", { class: "small muted" }, "SYP is in old Syrian pounds. " + (isOwner ? "Tap a date to edit it. Changing a rate recalculates balances." : "")),
+  return [h("p", { class: "small muted" }, "SYP is in old Syrian pounds. Gold is sold at the SYP gold price for SYP costs and the USD gold price for USD costs. " + (isOwner ? "Tap a date to edit it. Changing a rate recalculates balances." : "")),
     data.rates.map(r => h(isOwner ? "button" : "div", { class: "item", onclick: isOwner ? () => rateForm(r) : null },
       h("strong", {}, num(r.rate_date)),
       pairs([["SYP per USD", num(fmt(r.syp_per_usd))], ["USD per gram 21k", num(fmt(r.usd_per_gram_21k))], ["SYP per gram 21k", num(fmt(r.syp_per_gram_21k, 0))]]),
@@ -543,13 +612,14 @@ function rateForm(old) {
   const syp = numInput(old && old.syp_per_usd), gold = numInput(old && old.usd_per_gram_21k), sg = numInput(old && old.syp_per_gram_21k);
   const note = h("textarea", { rows: 2, dir: "auto", value: old ? old.notes || "" : "" });
   formSheet(old ? "Edit rate" : "New rate",
-    [field("Date", date), field("SYP per 1 USD (old pounds)", syp), field("USD per gram, 21k", gold), field("SYP per gram, 21k (optional)", sg), field("Note", note)],
+    [field("Date", date), field("SYP per 1 USD (old pounds)", syp), field("USD per gram, 21k", gold), field("SYP per gram, 21k (needed for SYP costs)", sg), field("Note", note)],
     "Save rate", async () => {
       const opt = (el, d, name) => el.value.trim() ? parseAmount(el.value, d, name) : null;
       const body = { syp_per_usd: opt(syp, 4, "SYP per USD"), usd_per_gram_21k: opt(gold, 4, "USD per gram"), syp_per_gram_21k: opt(sg, 2, "SYP per gram"), notes: note.value.trim() || null };
       if (!date.value) throw new Error("Choose a date.");
       if (!body.syp_per_usd && !body.usd_per_gram_21k) throw new Error("Enter SYP per USD or the USD gold price.");
       if (body.syp_per_usd && !checkOldPounds(body.syp_per_usd)) return false;
+      if (body.syp_per_gram_21k && !checkOldGoldPounds(body.syp_per_gram_21k)) return false;
       if (old) await write("exchange_rates", "PATCH", body, "rate_date=eq." + old.rate_date);
       else {
         if (data.rates.some(r => r.rate_date === date.value)) throw new Error("This date already has a rate. Close this form and tap that date to edit it.");
