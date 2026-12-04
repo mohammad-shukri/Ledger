@@ -9,6 +9,125 @@ let session = null, data = null, isOwner = false, refreshing = null;
 const ui = { tab: "balances", flat: null, q: "", type: "", account: "", limit: 50, voided: false, range: 0, picking: false, hideTotals: false };
 const picked = new Set();                          // ids of transactions ticked for a total
 
+/* ---------- Language: English (default) or Arabic with right-to-left layout ---------- */
+const LANG_KEY = "flat-ledger-lang";
+let lang = "en";
+try { lang = localStorage.getItem(LANG_KEY) === "ar" ? "ar" : "en"; } catch (e) { /* storage blocked */ }
+const AR = {
+  "Flat Ledger": "دفتر الشقق", "View only": "عرض فقط", "Refresh": "تحديث", "Menu": "القائمة", "Sections": "الأقسام",
+  "Balances": "الأرصدة", "Statement": "كشف الحساب", "Costs": "التكاليف", "Rates": "الأسعار", "Charts": "الرسوم",
+  "+ Rate": "سعر جديد", "+ Transaction": "حركة جديدة", "Updated": "تم التحديث",
+  "There are no flats yet. Run the data import, or add a flat.": "لا توجد شقق بعد. شغّل استيراد البيانات أو أضف شقة.",
+  "Add a flat": "إضافة شقة",
+  "No flats have been shared with you yet. Ask the owner for access.": "لم تتم مشاركة أي شقة معك بعد. اطلب من المالك منحك الوصول.",
+  "Gold repaid in advance": "ذهب مُسدَّد مقدماً", "Gold owed": "ذهب مستحق",
+  "gold repaid in advance": "ذهب مُسدَّد مقدماً", "gold owed": "ذهب مستحق",
+  "About ": "حوالي ", " at the {0} gold price": " بسعر الذهب بتاريخ {0}",
+  "All flats shown here: {0}": "كل الشقق المعروضة هنا: {0}",
+  "Unused funding (stays with its own flat)": "التمويل غير المستخدم (يبقى مع شقته)",
+  "Unused funding": "التمويل غير المستخدم", "Funding received": "التمويل المستلم", "Costs after refunds": "التكاليف بعد المستردات",
+  "Gold sold": "الذهب المباع", "Gold repaid": "الذهب المُسدَّد", "Open statement": "فتح كشف الحساب",
+  "Cost": "تكلفة", "Funding": "تمويل", "Refund": "استرداد", "Gold repayment": "تسديد ذهب",
+  "Gold sold ": "ذهب مباع ", "Owed after ": "المستحق بعد ",
+  "Costs minus refunds": "التكاليف ناقص المستردات", "{0} without a rate, not included": "{0} بدون سعر، غير محسوبة",
+  "SYP (old)": "ليرة سورية (قديمة)", "21k gold": "ذهب عيار 21",
+  "Totals of selected transactions": "مجاميع الحركات المحددة", "{0} selected": "{0} محددة",
+  "Show totals": "إظهار المجاميع", "Hide totals": "إخفاء المجاميع",
+  "{0} hidden by search or filters, still counted": "{0} مخفية بسبب البحث أو الفلاتر، لكنها محسوبة",
+  "Tap transactions to add them up.": "المس الحركات لجمعها.",
+  "Gold actually sold by these entries: ": "الذهب المباع فعلياً بهذه الحركات: ",
+  "Each entry uses the rates of its own date. The 21k gold total is the value of the amounts, not the gold you owe.": "كل حركة تُحسب بأسعار تاريخها. مجموع ذهب عيار 21 هو قيمة المبالغ، وليس الذهب المستحق عليك.",
+  "Select all {0} shown": "تحديد كل الـ {0} المعروضة", "Clear": "مسح", "Done": "تم", "Select to add up": "تحديد للجمع", "Download CSV": "تنزيل CSV",
+  "{0} transactions, newest first": "{0} حركة، الأحدث أولاً", "Show more": "عرض المزيد", "No transactions match.": "لا توجد حركات مطابقة.", "Cancelled": "ملغاة",
+  "Search note, date or amount": "ابحث في الوصف أو التاريخ أو المبلغ", "Search": "بحث", "Type": "النوع", "All types": "كل الأنواع",
+  "Account": "الحساب", "All accounts": "كل الحسابات", "Show cancelled": "إظهار الملغاة", "Close": "إغلاق",
+  "{0}: enter a number above zero. Use a point for decimals.": "{0}: أدخل رقماً أكبر من صفر. استخدم النقطة للكسور العشرية.",
+  "{0}: use up to {1} decimal places.": "{0}: استخدم حتى {1} منازل عشرية.",
+  "SYP per USD is {0}. This ledger uses OLD Syrian pounds (usually thousands per USD). Save this value anyway?": "سعر الليرة مقابل الدولار هو {0}. هذا الدفتر يستخدم الليرة السورية القديمة (عادة آلاف الليرات لكل دولار). هل تريد حفظ هذه القيمة؟",
+  "SYP per gram is {0}. This ledger uses OLD Syrian pounds (usually over a million per gram). Save this value anyway?": "سعر الغرام بالليرة هو {0}. هذا الدفتر يستخدم الليرة السورية القديمة (عادة أكثر من مليون لكل غرام). هل تريد حفظ هذه القيمة؟",
+  "Flat": "الشقة", "Date": "التاريخ", "Amount": "المبلغ", "In USD": "بالدولار", "In SYP (old)": "بالليرة (قديمة)", "In 21k gold": "بذهب عيار 21",
+  "Unused funding after": "التمويل غير المستخدم بعد", "Gold sold by this entry": "الذهب المباع بهذه الحركة", "Gold owed after": "الذهب المستحق بعد",
+  "Original note": "الملاحظة الأصلية", "Old sheet row": "رقم السطر في الجدول القديم", "To check": "للتدقيق", "Edit": "تعديل",
+  "Cancel this transaction? It will no longer count in balances. You can restore it later.": "إلغاء هذه الحركة؟ لن تُحسب في الأرصدة. يمكنك استعادتها لاحقاً.",
+  "Transaction cancelled": "تم إلغاء الحركة", "Cancel transaction": "إلغاء الحركة", "Cancelled transaction": "حركة ملغاة",
+  "Restore": "استعادة", "Transaction restored": "تمت استعادة الحركة",
+  "SYP per 1 USD (old pounds)": "ليرة سورية مقابل 1 دولار (قديمة)", "USD per gram, 21k gold": "دولار لكل غرام، ذهب عيار 21",
+  "SYP per gram, 21k gold (old pounds)": "ليرة لكل غرام، ذهب عيار 21 (قديمة)", "Choose an account": "اختر حساباً",
+  "21k gold (grams)": "ذهب عيار 21 (غرام)", "SYP (old pounds)": "ليرة سورية (قديمة)",
+  "Rate needed for {0}": "السعر مطلوب بتاريخ {0}",
+  "Enter the actual rate for this date. The transaction cannot be saved without it.": "أدخل السعر الفعلي لهذا التاريخ. لا يمكن حفظ الحركة بدونه.",
+  "Edit transaction": "تعديل الحركة", "New transaction": "حركة جديدة", "Currency": "العملة", "Description": "الوصف", "Save transaction": "حفظ الحركة",
+  "Choose a date.": "اختر تاريخاً.", "Choose an account.": "اختر حساباً.", "Enter the missing rate for {0}.": "أدخل السعر الناقص بتاريخ {0}.",
+  "SYP per USD": "ليرة لكل دولار", "Gold price": "سعر الذهب", "SYP per gram": "ليرة لكل غرام", "USD per gram": "دولار لكل غرام", "Transaction saved": "تم حفظ الحركة",
+  "Manage accounts": "إدارة الحسابات",
+  "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus.": "كل مجموعة تشمل الحسابات التي تحتها. لا تجمع مستويات مختلفة معاً. المستردات تظهر بالسالب.",
+  "Paid: ": "المدفوع: ", " · {0} rows miss a rate, so a total may be incomplete": " · {0} حركة بدون سعر، لذلك قد يكون المجموع ناقصاً", "No costs yet.": "لا توجد تكاليف بعد.",
+  "Accounts": "الحسابات",
+  "You can have as many levels as you need. A group holds other accounts, and transactions go only to accounts that are not groups. Tap a line to rename it or to add an account under it.": "يمكنك إنشاء أي عدد من المستويات. المجموعة تحوي حسابات أخرى، والحركات تُسجَّل فقط في الحسابات التي ليست مجموعات. المس سطراً لتغيير اسمه أو لإضافة حساب تحته.",
+  "+ New account": "حساب جديد", "Off": "متوقف", "Group": "مجموعة", "Name": "الاسم", "Arabic name (optional)": "الاسم بالعربية (اختياري)",
+  "Available for new transactions": "متاح للحركات الجديدة", "Code {0} · Type: {1}": "الرمز {0} · النوع: {1}",
+  "+ Add account under this one": "إضافة حساب تحت هذا الحساب", "No parent (new main account)": "بدون أصل (حساب رئيسي جديد)",
+  "Choose a type": "اختر نوعاً", "Type (decides how amounts are counted)": "النوع (يحدد طريقة احتساب المبالغ)",
+  "Type: {0}, the same as the account above.": "النوع: {0}، مثل الحساب الأعلى.",
+  "Sub-account for the existing transactions": "حساب فرعي للحركات الموجودة", "Its Arabic name (optional)": "اسمه بالعربية (اختياري)",
+  "New code: ": "الرمز الجديد: ",
+  "{0} will become a group. Its {1} transaction(s), including any cancelled ones, will move to a first sub-account ({2}.1). Balances stay the same.": "سيصبح {0} مجموعة. سيتم نقل حركاته ({1}) بما فيها الملغاة إلى أول حساب فرعي ({2}.1). تبقى الأرصدة كما هي.",
+  "({0} will become a group)": "(سيصبح {0} مجموعة)", "Place under": "ضعه تحت", "This is a group (it will hold other accounts)": "هذه مجموعة (ستحوي حسابات أخرى)",
+  "Edit account": "تعديل الحساب", "New account": "حساب جديد", "Save changes": "حفظ التغييرات", "Add account": "إضافة حساب", "Account saved": "تم حفظ الحساب",
+  "Enter a name.": "أدخل اسماً.", "That account no longer exists. Close this form and tap Refresh.": "هذا الحساب لم يعد موجوداً. أغلق النموذج واضغط تحديث.",
+  "Choose a type.": "اختر نوعاً.", "Name the sub-account for the existing transactions.": "اكتب اسماً للحساب الفرعي الذي ستنتقل إليه الحركات الموجودة.",
+  "Turn \"{0}\" into a group?": "تحويل \"{0}\" إلى مجموعة؟", "Its {0} transaction(s) will move under it.": "سيتم نقل {0} حركة تحته.",
+  "The app cannot undo this.": "لا يمكن التراجع عن هذا من التطبيق.",
+  "The database needs one update first: run ledger_update_v5_2.sql in Supabase SQL Editor, then try again.": "تحتاج قاعدة البيانات إلى تحديث أولاً: شغّل ledger_update_v5_2.sql في Supabase SQL Editor ثم حاول مجدداً.",
+  "That code was just used. Please try again.": "هذا الرمز استُخدم للتو. حاول مجدداً.", "Account {0} added": "تمت إضافة الحساب {0}",
+  "SYP is in old Syrian pounds. Gold is sold at the SYP gold price for SYP costs and the USD gold price for USD costs.": "الليرة السورية هي القديمة. يُباع الذهب بسعر الذهب بالليرة للتكاليف بالليرة، وبسعر الذهب بالدولار للتكاليف بالدولار.",
+  "Tap a date to edit it. Changing a rate recalculates balances.": "المس تاريخاً لتعديله. تغيير السعر يعيد حساب الأرصدة.",
+  "USD per gram 21k": "دولار لكل غرام عيار 21", "SYP per gram 21k": "ليرة لكل غرام عيار 21", "Edit rate": "تعديل السعر", "New rate": "سعر جديد",
+  "USD per gram, 21k": "دولار لكل غرام، عيار 21", "SYP per gram, 21k (needed for SYP costs)": "ليرة لكل غرام، عيار 21 (مطلوب للتكاليف بالليرة)",
+  "Note": "ملاحظة", "Save rate": "حفظ السعر",
+  "This date already has a rate. Close this form and tap that date to edit it.": "لهذا التاريخ سعر محفوظ. أغلق النموذج والمس التاريخ لتعديله.",
+  "Enter SYP per USD or the USD gold price.": "أدخل سعر الليرة مقابل الدولار أو سعر الذهب بالدولار.", "Rate saved": "تم حفظ السعر",
+  "21k gold price": "سعر ذهب عيار 21", "US dollar rate": "سعر الدولار", "SYP (old) per 1 USD": "ليرة (قديمة) لكل 1 دولار",
+  "21k gold price in pounds": "سعر ذهب عيار 21 بالليرة", "SYP (old) per gram": "ليرة (قديمة) لكل غرام",
+  "All": "الكل", "12 months": "12 شهراً", "6 months": "6 أشهر", "3 months": "3 أشهر", "Period": "الفترة",
+  "No rates in this period.": "لا توجد أسعار في هذه الفترة.", "Change in this period: ": "التغير في هذه الفترة: ",
+  "Low ": "الأدنى ", " · High ": " · الأعلى ", " · {0} dates": " · {0} تاريخ",
+  "{0}, {1}, {2} to {3}. Latest {4}. Use left and right arrow keys to read each date.": "{0}، {1}، من {2} إلى {3}. الأحدث {4}. استخدم مفتاحي السهم لقراءة كل تاريخ.",
+  "{0} to {1}. Tap or drag on a chart to read a date. A dashed line means no saved rate for more than 30 days. Lines between dates are not recorded rates. Periods count back from the latest saved rate. The Rates tab lists every value.": "من {0} إلى {1}. المس الرسم أو اسحب عليه لقراءة تاريخ. الخط المتقطع يعني عدم وجود سعر محفوظ لأكثر من 30 يوماً. الخطوط بين التواريخ ليست أسعاراً مسجلة. تُحسب الفترات رجوعاً من آخر سعر محفوظ. تبويب الأسعار يعرض كل القيم.",
+  "There are no rates yet. Add them in the Rates tab.": "لا توجد أسعار بعد. أضفها من تبويب الأسعار.", "There are no rates to show yet.": "لا توجد أسعار لعرضها بعد.",
+  "Signed in as {0}": "مسجّل الدخول: {0}", "Owner: you can add and change data.": "المالك: يمكنك إضافة البيانات وتعديلها.",
+  "View only: you can see the flats shared with you.": "عرض فقط: يمكنك رؤية الشقق المشاركة معك.",
+  "Change password": "تغيير كلمة المرور", "Sign out": "تسجيل الخروج", "Language": "اللغة",
+  "Flat name": "اسم الشقة", "Add flat": "إضافة", "Flat added": "تمت إضافة الشقة", "New password": "كلمة المرور الجديدة", "Repeat new password": "أعد كتابة كلمة المرور الجديدة",
+  "Use at least 8 characters.": "استخدم 8 أحرف على الأقل.", "The two passwords are different.": "كلمتا المرور مختلفتان.", "Password changed": "تم تغيير كلمة المرور",
+  "Sign in": "تسجيل الدخول", "Sign in with the account created for you.": "سجّل الدخول بالحساب الذي أُنشئ لك.", "Email": "البريد الإلكتروني", "Password": "كلمة المرور",
+  "Loading…": "جارٍ التحميل…", "Try again": "حاول مجدداً", "Your session ended. Please sign in again.": "انتهت الجلسة. سجّل الدخول مجدداً.",
+  "Please sign in again.": "سجّل الدخول مجدداً.", "Cannot reach the server. Check your internet connection and config.js.": "تعذر الوصول إلى الخادم. تحقق من اتصال الإنترنت ومن ملف config.js.",
+  "Nothing was changed. You may not have permission.": "لم يتغير شيء. ربما ليست لديك الصلاحية.", "Request failed ({0})": "فشل الطلب ({0})",
+  "Flat Ledger setup": "إعداد دفتر الشقق",
+  "Open config.js and enter your Supabase project URL and publishable key.": "افتح ملف config.js وأدخل رابط مشروع Supabase والمفتاح العام (publishable key).",
+  "STOP: config.js contains a SECRET key. Remove it, revoke or replace that key in Supabase, and use the publishable key. A secret key bypasses all access rules.": "توقف: ملف config.js يحتوي مفتاحاً سرياً. احذفه، وألغِ هذا المفتاح أو استبدله في Supabase، واستخدم المفتاح العام. المفتاح السري يتجاوز كل قواعد الوصول."
+};
+const t = s => lang === "ar" && typeof s === "string" && Object.prototype.hasOwnProperty.call(AR, s) ? AR[s] : s;
+const tf = (s, ...a) => t(s).replace(/\{(\d+)\}/g, (m, i) => a[i] === undefined ? m : a[i]);
+const fail = (s, ...a) => new Error(tf(s, ...a));
+const TR_ATTRS = new Set(["placeholder", "aria-label", "title"]);
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.title = t("Flat Ledger");
+}
+function setLang(next) {
+  lang = next;
+  try { localStorage.setItem(LANG_KEY, lang); } catch (e) { /* storage blocked */ }
+  applyLang();
+  if ($sheet.open) $sheet.close();
+  if (data) render(); else if (session) start(); else showLogin();
+}
+const langButton = () => h("button", { type: "button", class: "slim", lang: lang === "ar" ? "en" : "ar", onclick: () => setLang(lang === "ar" ? "en" : "ar") },
+  lang === "ar" ? "English" : "العربية");
+
+
 /* ---------- DOM helper: text is always inserted as text, never as HTML ---------- */
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -17,11 +136,11 @@ function h(tag, attrs, ...kids) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = v;
     else if (k === "value" || k === "checked") el[k] = v;
-    else el.setAttribute(k, v === true ? "" : v);
+    else el.setAttribute(k, v === true ? "" : TR_ATTRS.has(k) && typeof v === "string" ? t(v) : v);
   }
   for (const kid of kids.flat(Infinity)) {
     if (kid === null || kid === undefined || kid === false) continue;
-    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    el.append(kid instanceof Node ? kid : document.createTextNode(t(String(kid))));
   }
   return el;
 }
@@ -33,8 +152,8 @@ const money = (n, c) => num(fmt(n, c === "XAU21" ? 3 : c === "SYP" ? 0 + (Number
 const KINDS = { cost: "Cost", funding: "Funding", refund: "Refund", gold: "Gold repayment" };
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 function toast(msg) {
-  const t = document.getElementById("toast"); t.textContent = msg; t.className = "show";
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "", 3500);
+  const box = document.getElementById("toast"); box.textContent = t(msg); box.className = "show";
+  clearTimeout(toast.t); toast.t = setTimeout(() => box.className = "", 3500);
 }
 
 /* ---------- Session and API ---------- */
@@ -49,12 +168,12 @@ async function call(path, { method = "GET", body, token, headers = {} } = {}) {
   if (body !== undefined) hd["Content-Type"] = "application/json";
   let res;
   try { res = await fetch(BASE + path, { method, headers: hd, cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body) }); }
-  catch (e) { throw Object.assign(new Error("Cannot reach the server. Check your internet connection and config.js."), { status: 0 }); }
+  catch (e) { throw Object.assign(fail("Cannot reach the server. Check your internet connection and config.js."), { status: 0 }); }
   const text = await res.text();
   let json = null; try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
   if (!res.ok) {
-    const msg = json && (json.message || json.msg || json.error_description || json.error) || ("Request failed (" + res.status + ")");
-    throw Object.assign(new Error(msg), { status: res.status });
+    const msg = json && (json.message || json.msg || json.error_description || json.error) || tf("Request failed ({0})", res.status);
+    throw Object.assign(fail(msg), { status: res.status });
   }
   return json;
 }
@@ -70,14 +189,14 @@ async function refresh() {
     try {
       saveSession(toSession(await call("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: session.refresh_token } })));
     } catch (e) {
-      if (e.status >= 400 && e.status < 500) { signOut(false); throw new Error("Your session ended. Please sign in again."); }
+      if (e.status >= 400 && e.status < 500) { signOut(false); throw fail("Your session ended. Please sign in again."); }
       throw e;
     }
   })().finally(() => refreshing = null);
   return refreshing;
 }
 async function api(path, opts = {}) {
-  if (!session) throw new Error("Please sign in again.");
+  if (!session) throw fail("Please sign in again.");
   if (session.expires_at < Date.now() + 60000) await refresh();
   try { return await call(path, { ...opts, token: session.access_token }); }
   catch (e) {
@@ -97,7 +216,7 @@ async function all(table, query) {          // reads every row, 1000 at a time
 const write = (table, method, body, filter) =>
   api(`/rest/v1/${table}${filter ? "?" + filter : ""}`, { method, body, headers: { Prefer: "return=representation" } })
     .then(rows => {
-      if (!rows || !rows.length) throw new Error("Nothing was changed. You may not have permission.");
+      if (!rows || !rows.length) throw fail("Nothing was changed. You may not have permission.");
       return rows;
     });
 
@@ -136,7 +255,7 @@ function showLogin(msg) {
       await start();
     } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
   } }, h("h1", {}, "Flat Ledger"), h("p", { class: "muted" }, "Sign in with the account created for you."),
-    h("label", { for: "email" }, "Email"), email, h("label", { for: "password" }, "Password"), pass, btn, err));
+    h("label", { for: "email" }, "Email"), email, h("label", { for: "password" }, "Password"), pass, btn, err, h("div", { class: "actions" }, langButton())));
 }
 function signOut(tellServer = true) {
   if (tellServer && session) call("/auth/v1/logout?scope=local", { method: "POST", token: session.access_token }).catch(() => {});
@@ -181,11 +300,11 @@ const flatChips = () => h("div", { class: "chips" }, data.ledgers.map(l => h("bu
 const pairs = list => h("dl", {}, list.filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
 /* ---------- Balances ---------- */
-function goldWords(g) { return g < -0.00005 ? "Gold repaid in advance" : "Gold owed"; }
+function goldWords(g, lower) { const w = g < -0.00005 ? "Gold repaid in advance" : "Gold owed"; return t(lower ? w.toLowerCase() : w); }
 function viewBalances() {
   if (!data.ledgers.length) return noFlats();
   const price = data.rates.find(r => r.usd_per_gram_21k && r.rate_date <= today());
-  const worth = g => price && g > 0 ? h("div", { class: "small muted" }, "About ", num(fmt(g * price.usd_per_gram_21k) + " USD"), ` at the ${price.rate_date} gold price`) : null;
+  const worth = g => price && g > 0 ? h("div", { class: "small muted" }, "About ", num(fmt(g * price.usd_per_gram_21k) + " USD"), tf(" at the {0} gold price", price.rate_date)) : null;
   let total = 0, fund = 0;
   const cards = data.ledgers.map(l => {
     const b = data.balances.find(x => x.ledger_id === l.id) || { gold_owed_g: 0, unused_funding_usd: 0 };
@@ -202,7 +321,7 @@ function viewBalances() {
         ["Gold repaid", num(fmt(sum(() => true, r => r.gold_repaid_g)) + " g")]]),
       h("div", { class: "actions" }, h("button", { onclick: () => { if (ui.flat !== l.id) picked.clear(); ui.flat = l.id; ui.tab = "statement"; render(); scrollTo(0, 0); } }, "Open statement")));
   });
-  return [data.ledgers.length > 1 && h("section", { class: "card" }, h("div", { class: "small muted" }, "All flats shown here: " + goldWords(total).toLowerCase()),
+  return [data.ledgers.length > 1 && h("section", { class: "card" }, h("div", { class: "small muted" }, tf("All flats shown here: {0}", goldWords(total, true))),
     h("div", { class: "big goldtext" }, num(fmt(Math.abs(total)) + " g")), worth(total),
     pairs([["Unused funding (stays with its own flat)", money(fund, "USD")]])), h("div", { class: "cards" }, cards)];
 }
@@ -216,6 +335,8 @@ function filteredRows() {
 }
 const accById = id => data.accounts.find(a => a.id === id) || {};
 const accName = id => accById(id).name_ar || accById(id).name || "";
+// the name shown first follows the language; the other one is shown small beside it
+const pair = (en, ar) => lang === "ar" ? [ar || en || "", ar ? en : ""] : [en || "", ar || ""];
 const signClass = kind => kind === "cost" ? "bad" : "good";
 function itemFor(r, onToggle) {
   const box = ui.picking && h("span", { class: "tick", "aria-hidden": "true" });
@@ -225,7 +346,7 @@ function itemFor(r, onToggle) {
       mark(); onToggle();
     } },
     h("div", { class: "row" }, box,
-      h("div", {}, h("div", { class: "small muted" }, num(r.txn_date), " · ", r.account),
+      h("div", {}, h("div", { class: "small muted" }, num(r.txn_date), " · ", lang === "ar" ? accName(r.cost_account_id) : r.account),
         h("div", { dir: "auto" }, r.description || accName(r.cost_account_id))),
       h("div", { class: "end" }, h("strong", { class: signClass(r.kind) }, money(r.amount, r.currency_code)),
         h("div", { class: "small muted" }, KINDS[r.kind]))),
@@ -258,8 +379,8 @@ function totalsOf(rows) {
   return out;
 }
 function totalsBlock(g) {
-  const value = (t, d, u) => [num(fmt(t.sum, d) + " " + u), t.missing ? h("div", { class: "small bad" }, `${t.missing} without a rate, not included`) : null];
-  return h("div", { class: "total", "data-total": g.key }, h("strong", {}, `${g.label} (${g.count})`),
+  const value = (v, d, u) => [num(fmt(v.sum, d) + " " + u), v.missing ? h("div", { class: "small bad" }, tf("{0} without a rate, not included", v.missing)) : null];
+  return h("div", { class: "total", "data-total": g.key }, h("strong", {}, `${t(g.label)} (${g.count})`),
     pairs([["USD", value(g.usd, 2, "USD")], ["SYP (old)", value(g.syp, 0, "SYP")], ["21k gold", value(g.gold, 3, "g")]]));
 }
 function viewStatement() {
@@ -272,9 +393,9 @@ function viewStatement() {
     const hidden = chosen.filter(r => !shown.has(r.id)).length;
     const sold = chosen.reduce((s, r) => s + Number(r.gold_sold_g || 0), 0);
     panel.replaceChildren(...[
-      h("div", { class: "row", "aria-live": "polite" }, h("strong", {}, `${chosen.length} selected`),
+      h("div", { class: "row", "aria-live": "polite" }, h("strong", {}, tf("{0} selected", chosen.length)),
         h("button", { class: "slim", "aria-expanded": String(!ui.hideTotals), onclick: () => { ui.hideTotals = !ui.hideTotals; drawTotals(); } }, ui.hideTotals ? "Show totals" : "Hide totals")),
-      hidden > 0 && h("div", { class: "small muted" }, `${hidden} hidden by search or filters, still counted`),
+      hidden > 0 && h("div", { class: "small muted" }, tf("{0} hidden by search or filters, still counted", hidden)),
       !chosen.length && h("p", { class: "small muted" }, "Tap transactions to add them up."),
       ...totalsOf(chosen).map(totalsBlock),
       sold > 0 && h("div", { class: "small goldtext" }, "Gold actually sold by these entries: ", num(fmt(sold, 3) + " g")),
@@ -284,7 +405,7 @@ function viewStatement() {
   const drawTools = () => {
     const button = (label, action, off) => h("button", { onclick: action, disabled: off }, label);
     tools.replaceChildren(h("div", { class: "actions" }, ...(ui.picking ? [
-      button(`Select all ${filteredRows().length} shown`, () => { filteredRows().forEach(r => picked.add(r.id)); draw(); }, !filteredRows().length),
+      button(tf("Select all {0} shown", filteredRows().length), () => { filteredRows().forEach(r => picked.add(r.id)); draw(); }, !filteredRows().length),
       button("Clear", () => { picked.clear(); draw(); }),
       button("Done", () => { ui.picking = false; picked.clear(); render(); })
     ] : [
@@ -296,7 +417,7 @@ function viewStatement() {
     const rows = filteredRows();
     const voided = isOwner && ui.voided && !ui.picking ? data.voided.filter(v => v.ledger_id === ui.flat) : [];
     list.replaceChildren(...[
-      h("p", { class: "small muted" }, `${rows.length} transactions, newest first`),
+      h("p", { class: "small muted" }, tf("{0} transactions, newest first", rows.length)),
       ...rows.slice(0, ui.limit).map(r => itemFor(r, drawTotals)),
       rows.length > ui.limit && h("button", { onclick: () => { ui.limit += 100; draw(); } }, "Show more"),
       !rows.length && h("p", { class: "center muted" }, "No transactions match."),
@@ -314,7 +435,7 @@ function viewStatement() {
     h("input", { type: "search", placeholder: "Search note, date or amount", "aria-label": "Search", value: ui.q, oninput: e => reset("q", e.target.value) }),
     h("select", { "aria-label": "Type", onchange: e => reset("type", e.target.value) }, opt("", "All types", ui.type), Object.entries(KINDS).map(([k, v]) => opt(k, v, ui.type))),
     h("select", { "aria-label": "Account", onchange: e => reset("account", e.target.value) }, opt("", "All accounts", ui.account),
-      data.accounts.filter(a => used.has(a.id)).map(a => opt(a.id, a.code + " " + a.name, ui.account))));
+      data.accounts.filter(a => used.has(a.id)).map(a => opt(a.id, a.code + " " + pair(a.name, a.name_ar)[0], ui.account))));
   draw();
   return [flatChips(), filters, tools,
     isOwner && !ui.picking && h("label", { class: "check" }, h("input", { type: "checkbox", checked: ui.voided, onchange: e => { ui.voided = e.target.checked; draw(); } }), "Show cancelled"),
@@ -360,14 +481,14 @@ function field(label, control) {
 function parseAmount(text, decimals, name) {
   let s = String(text).trim().replace(/[٠-٩]/g, d => d.charCodeAt(0) - 0x660).replace(/[۰-۹]/g, d => d.charCodeAt(0) - 0x6f0).replace(/٫/g, ".").replace(/٬/g, ",");
   if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, "");
-  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s) || !(Number(s) > 0)) throw new Error(`${name}: enter a number above zero. Use a point for decimals.`);
-  if ((s.split(".")[1] || "").length > decimals) throw new Error(`${name}: use up to ${decimals} decimal places.`);
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(s) || !(Number(s) > 0)) throw fail(tf("{0}: enter a number above zero. Use a point for decimals.", t(name)));
+  if ((s.split(".")[1] || "").length > decimals) throw fail(tf("{0}: use up to {1} decimal places.", t(name), decimals));
   return Number(s);
 }
 const numInput = v => h("input", { type: "text", inputmode: "decimal", autocomplete: "off", dir: "ltr", value: v === null || v === undefined ? "" : String(v) });
-const checkOldPounds = v => v >= 1000 || confirm(`SYP per USD is ${v}. This ledger uses OLD Syrian pounds (usually thousands per USD). Save this value anyway?`);
+const checkOldPounds = v => v >= 1000 || confirm(tf("SYP per USD is {0}. This ledger uses OLD Syrian pounds (usually thousands per USD). Save this value anyway?", v));
 
-const checkOldGoldPounds = v => v >= 100000 || confirm(`SYP per gram is ${v}. This ledger uses OLD Syrian pounds (usually over a million per gram). Save this value anyway?`);
+const checkOldGoldPounds = v => v >= 100000 || confirm(tf("SYP per gram is {0}. This ledger uses OLD Syrian pounds (usually over a million per gram). Save this value anyway?", v));
 
 /* ---------- Transaction detail and form ---------- */
 function detail(r) {
@@ -375,7 +496,7 @@ function detail(r) {
   const ledger = data.ledgers.find(l => l.id === r.ledger_id) || {};
   openSheet(KINDS[r.kind],
     h("p", { dir: "auto" }, r.description || ""),
-    pairs([["Flat", h("span", { dir: "auto" }, ledger.name)], ["Date", num(r.txn_date)], ["Account", `${r.account_code} ${r.account}`],
+    pairs([["Flat", h("span", { dir: "auto" }, ledger.name)], ["Date", num(r.txn_date)], ["Account", `${r.account_code} ${lang === "ar" ? accName(r.cost_account_id) : r.account}`],
       ["Amount", money(r.amount, r.currency_code)], ["In USD", money(r.eq_usd, "USD")], ["In SYP (old)", money(r.eq_syp, "SYP")],
       ["In 21k gold", num(fmt(r.eq_gold_g, 3) + " g")], ["Unused funding after", money(r.fund_after_usd, "USD")],
       ["Gold sold by this entry", num(fmt(r.gold_sold_g, 3) + " g")], ["Gold owed after", num(fmt(r.gold_owed_g, 3) + " g")],
@@ -385,7 +506,7 @@ function detail(r) {
     isOwner && h("div", { class: "actions" },
       h("button", { class: "primary", onclick: () => txnForm(x) }, "Edit"),
       h("button", { class: "danger", onclick: async () => {
-        if (!confirm("Cancel this transaction? It will no longer count in balances. You can restore it later.")) return;
+        if (!confirm(t("Cancel this transaction? It will no longer count in balances. You can restore it later."))) return;
         try { await write("transactions", "PATCH", { voided_at: new Date().toISOString() }, "id=eq." + r.id); $sheet.close(); await reload("Transaction cancelled"); }
         catch (e) { toast(e.message); }
       } }, "Cancel transaction")));
@@ -417,7 +538,7 @@ function txnForm(old) {
   const fillAccounts = keep => {
     const list = data.accounts.filter(a => a.kind === kind.value && a.is_postable && (a.is_active || (old && a.id === old.cost_account_id)));
     account.replaceChildren(...(list.length > 1 ? [option("", "Choose an account", !keep)] : []),
-      ...list.map(a => option(a.id, `${a.code} ${a.name_ar || a.name} — ${a.name}`, a.id === keep)));
+      ...list.map(a => option(a.id, `${a.code} ${pair(a.name, a.name_ar).filter(Boolean).join(" — ")}`, a.id === keep)));
     const codes = kind.value === "gold" ? ["XAU21"] : ["USD", "SYP"];
     const was = currency.value || (old && old.currency_code);
     currency.replaceChildren(...codes.map(c => option(c, c === "XAU21" ? "21k gold (grams)" : c === "SYP" ? "SYP (old pounds)" : "USD", c === was)));
@@ -431,7 +552,7 @@ function txnForm(old) {
   const showRates = () => {
     const m = date.value ? missing(data.rates) : { syp: false, gold: false, sypGold: false };
     rateBox.replaceChildren(...(m.syp || m.gold || m.sypGold ? [h("div", { class: "notice" },
-      h("strong", {}, `Rate needed for ${date.value}`), h("div", { class: "small" }, "Enter the actual rate for this date. The transaction cannot be saved without it."),
+      h("strong", {}, tf("Rate needed for {0}", date.value)), h("div", { class: "small" }, "Enter the actual rate for this date. The transaction cannot be saved without it."),
       m.syp ? rSypWrap : "", m.gold ? rGoldWrap : "", m.sypGold ? rSypGoldWrap : "")] : []));
   };
   kind.addEventListener("change", () => { fillAccounts(); showRates(); });
@@ -442,13 +563,13 @@ function txnForm(old) {
   formSheet(old ? "Edit transaction" : "New transaction",
     [field("Flat", flat), field("Date", date), field("Type", kind), field("Account", account), field("Currency", currency), field("Amount", amount), field("Description", note), rateBox],
     "Save transaction", async () => {
-      if (!date.value) throw new Error("Choose a date.");
-      if (!account.value) throw new Error("Choose an account.");
+      if (!date.value) throw fail("Choose a date.");
+      if (!account.value) throw fail("Choose an account.");
       const value = parseAmount(amount.value, currency.value === "XAU21" ? 6 : 2, "Amount");
       data.rates = await all("exchange_rates", "select=*&order=rate_date.desc");   // newest, in case it changed
       const m = missing(data.rates);
       if (m.syp || m.gold || m.sypGold) {
-        if ((m.syp && !rSyp.value.trim()) || (m.gold && !rGold.value.trim()) || (m.sypGold && !rSypGold.value.trim())) { showRates(); throw new Error(`Enter the missing rate for ${date.value}.`); }
+        if ((m.syp && !rSyp.value.trim()) || (m.gold && !rGold.value.trim()) || (m.sypGold && !rSypGold.value.trim())) { showRates(); throw fail(tf("Enter the missing rate for {0}.", date.value)); }
         const add = {};                         // only fills blanks; never replaces a saved rate
         if (m.syp) { add.syp_per_usd = parseAmount(rSyp.value, 4, "SYP per USD"); if (!checkOldPounds(add.syp_per_usd)) return false; }
         if (m.gold) add.usd_per_gram_21k = parseAmount(rGold.value, 4, "Gold price");
@@ -475,10 +596,10 @@ function viewCosts() {
   return [flatChips(), isOwner && h("div", { class: "actions" }, h("button", { onclick: accountsSheet }, "Manage accounts")),
     h("p", { class: "small muted" }, "Each group includes the accounts under it. Do not add different levels together. Refunds are shown as minus."),
     h("div", { class: "card" }, rows.length ? rows.map(r => h("div", { class: "tree d" + depthClass(r.code) },
-      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, r.code + " "), r.name), h("div", { class: "small muted", dir: "auto" }, accById(r.account_id).name_ar || "")),
+      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, r.code + " "), pair(r.name, accById(r.account_id).name_ar)[0]), h("div", { class: "small muted", dir: "auto" }, pair(r.name, accById(r.account_id).name_ar)[1])),
         h("div", { class: "end" }, h("strong", {}, money(r.total_eq_usd, "USD")), h("div", { class: "small goldtext" }, num(fmt(r.total_eq_gold_g) + " g")))),
       h("div", { class: "small muted" }, "Paid: ", money(r.net_usd, "USD"), " + ", money(r.net_syp, "SYP"),
-        r.rows_missing_a_rate > 0 ? ` · ${r.rows_missing_a_rate} rows miss a rate, so a total may be incomplete` : ""))) : h("p", { class: "muted" }, "No costs yet."))];
+        r.rows_missing_a_rate > 0 ? tf(" · {0} rows miss a rate, so a total may be incomplete", r.rows_missing_a_rate) : ""))) : h("p", { class: "muted" }, "No costs yet."))];
 }
 
 /* ---------- Accounts (owner only; the database enforces the tree rules) ---------- */
@@ -501,7 +622,7 @@ function accountsSheet() {
     h("p", { class: "small muted" }, "You can have as many levels as you need. A group holds other accounts, and transactions go only to accounts that are not groups. Tap a line to rename it or to add an account under it."),
     h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => accountForm() }, "+ New account")),
     h("div", {}, data.accounts.slice().sort(byCode).map(a => h("button", { class: "item d" + depthClass(a.code), onclick: () => accountForm(a) },
-      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, a.code + " "), a.name), a.name_ar && h("div", { class: "small muted", dir: "auto" }, a.name_ar)),
+      h("div", { class: "row" }, h("div", {}, h("div", {}, h("span", { class: "muted small" }, a.code + " "), pair(a.name, a.name_ar)[0]), pair(a.name, a.name_ar)[1] && h("div", { class: "small muted", dir: "auto" }, pair(a.name, a.name_ar)[1])),
         h("div", { class: "end small muted" }, h("div", {}, KINDS[a.kind]), !a.is_active ? "Off" : !a.is_postable ? "Group" : ""))))));
 }
 async function refreshAccounts() { data.accounts = await all("cost_accounts", "select=*&order=code.asc"); }
@@ -515,14 +636,14 @@ function accountForm(old, under) {
       active = h("input", { type: "checkbox", checked: old.is_active });
       fields.push(h("label", { class: "check" }, active, "Available for new transactions"));
     }
-    fields.unshift(h("p", { class: "muted" }, `Code ${old.code} · Type: ${KINDS[old.kind]}`));
+    fields.unshift(h("p", { class: "muted" }, tf("Code {0} · Type: {1}", old.code, t(KINDS[old.kind]))));
     if (old.is_active)
       fields.push(h("div", { class: "actions" }, h("button", { type: "button", onclick: () => accountForm(null, old.id) }, "+ Add account under this one")));
   } else {
     const parents = activeAccounts();
     parent = h("select", {}, h("option", { value: "" }, "No parent (new main account)"),
       parents.map(p => h("option", { value: p.id, selected: p.id === under },
-        "\u00a0\u00a0".repeat(p.code.split(".").length - 1) + `${p.code} ${p.name}`)));
+        "\u00a0\u00a0".repeat(p.code.split(".").length - 1) + `${p.code} ${pair(p.name, p.name_ar)[0]}`)));
     type = h("select", {});
     const typeBox = field("Type (decides how amounts are counted)", type);
     const typeNote = h("p", { class: "small muted" });
@@ -532,7 +653,7 @@ function accountForm(old, under) {
       type.replaceChildren(...(p ? [] : [h("option", { value: "" }, "Choose a type")]),
         ...options.map(k => h("option", { value: k, selected: k === keep }, KINDS[k])));
       typeBox.hidden = options.length === 1;
-      typeNote.textContent = options.length === 1 ? `Type: ${KINDS[options[0]]}, the same as the account above.` : "";
+      typeNote.textContent = options.length === 1 ? tf("Type: {0}, the same as the account above.", t(KINDS[options[0]])) : "";
     };
     isGroup = h("input", { type: "checkbox" });
     const preview = h("p", { class: "small muted" });
@@ -542,15 +663,15 @@ function accountForm(old, under) {
     const firstBox = h("div", { class: "notice" }, note, field("Sub-account for the existing transactions", firstName), field("Its Arabic name (optional)", firstAr));
     const show = () => {
       const p = parents.find(x => x.id === parent.value);
-      if (!p) { firstBox.hidden = true; preview.textContent = "New code: " + nextCode(null); return; }
+      if (!p) { firstBox.hidden = true; preview.textContent = t("New code: ") + nextCode(null); return; }
       const count = p.is_postable ? usedCount(p.id) : 0;
       firstBox.hidden = !count;
       if (count) {
-        note.textContent = `${p.name} will become a group. Its ${count} transaction(s), including any cancelled ones, will move to a first sub-account (${p.code}.1). Balances stay the same.`;
+        note.textContent = tf("{0} will become a group. Its {1} transaction(s), including any cancelled ones, will move to a first sub-account ({2}.1). Balances stay the same.", p.name, count, p.code);
         firstName.value = `${p.name} - general`.slice(0, 100);
         firstAr.value = p.name_ar ? `${p.name_ar} - عام`.slice(0, 100) : "";
       }
-      preview.textContent = "New code: " + (count ? p.code + ".2" : nextCode(p)) + (p.is_postable && !count ? ` (${p.name} will become a group)` : "");
+      preview.textContent = t("New code: ") + (count ? p.code + ".2" : nextCode(p)) + (p.is_postable && !count ? " " + tf("({0} will become a group)", p.name) : "");
     };
     parent.addEventListener("change", () => { fillTypes(); show(); }); fillTypes(); show();
     fields.unshift(field("Place under", parent), preview, typeBox, typeNote);
@@ -559,7 +680,7 @@ function accountForm(old, under) {
   formSheet(old ? "Edit account" : "New account", fields, old ? "Save changes" : "Add account", async () => {
     const body = { name: name.value.trim(), name_ar: nameAr.value.trim() || null };
     if (!body.name && body.name_ar) body.name = body.name_ar;
-    if (!body.name) throw new Error("Enter a name.");
+    if (!body.name) throw fail("Enter a name.");
     if (old) {
       if (active) body.is_active = active.checked;
       await write("cost_accounts", "PATCH", body, "id=eq." + old.id);
@@ -567,22 +688,22 @@ function accountForm(old, under) {
     }
     await refreshAccounts();                    // so the new code is based on the latest list
     const above = parent.value ? data.accounts.find(a => a.id === parent.value) : null;
-    if (parent.value && !above) throw new Error("That account no longer exists. Close this form and tap Refresh.");
+    if (parent.value && !above) throw fail("That account no longer exists. Close this form and tap Refresh.");
     const kind = type.value;
-    if (!kind) throw new Error("Choose a type.");
+    if (!kind) throw fail("Choose a type.");
     let code;
     if (above && above.is_postable) {
       // a normal account becomes a group: the database does all the steps together
       const count = usedCount(above.id);
-      if (count && !firstName.value.trim() && !firstAr.value.trim()) throw new Error("Name the sub-account for the existing transactions.");
-      if (!confirm(`Turn "${above.name}" into a group?` + (count ? ` Its ${count} transaction(s) will move under it.` : "") + " The app cannot undo this.")) return false;
+      if (count && !firstName.value.trim() && !firstAr.value.trim()) throw fail("Name the sub-account for the existing transactions.");
+      if (!confirm(tf("Turn \"{0}\" into a group?", above.name) + (count ? " " + tf("Its {0} transaction(s) will move under it.", count) : "") + " " + t("The app cannot undo this."))) return false;
       try {
         code = await api("/rest/v1/rpc/add_sub_account", { method: "POST", body: {
           p_parent: above.id, p_name: body.name, p_name_ar: body.name_ar, p_is_group: isGroup.checked,
           p_first_name: firstName.value.trim() || firstAr.value.trim() || null, p_first_name_ar: firstAr.value.trim() || null, p_kind: kind } });
       } catch (e) {
         if (e.status === 404 || /could not find the function/i.test(e.message))
-          throw new Error("The database needs one update first: run ledger_update_v5_2.sql in Supabase SQL Editor, then try again.");
+          throw fail("The database needs one update first: run ledger_update_v5_2.sql in Supabase SQL Editor, then try again.");
         throw e;
       }
       ui.account = "";
@@ -591,17 +712,17 @@ function accountForm(old, under) {
       try {
         await write("cost_accounts", "POST", { ...body, code, kind, parent_id: above ? above.id : null, is_postable: !isGroup.checked });
       } catch (e) {
-        if (/duplicate key/i.test(e.message)) throw new Error("That code was just used. Please try again.");
+        if (/duplicate key/i.test(e.message)) throw fail("That code was just used. Please try again.");
         throw e;
       }
     }
-    return `Account ${code} added`;
+    return tf("Account {0} added", code);
   });
 }
 
 /* ---------- Rates ---------- */
 function viewRates() {
-  return [h("p", { class: "small muted" }, "SYP is in old Syrian pounds. Gold is sold at the SYP gold price for SYP costs and the USD gold price for USD costs. " + (isOwner ? "Tap a date to edit it. Changing a rate recalculates balances." : "")),
+  return [h("p", { class: "small muted" }, t("SYP is in old Syrian pounds. Gold is sold at the SYP gold price for SYP costs and the USD gold price for USD costs.") + (isOwner ? " " + t("Tap a date to edit it. Changing a rate recalculates balances.") : "")),
     data.rates.map(r => h(isOwner ? "button" : "div", { class: "item", onclick: isOwner ? () => rateForm(r) : null },
       h("strong", {}, num(r.rate_date)),
       pairs([["SYP per USD", num(fmt(r.syp_per_usd))], ["USD per gram 21k", num(fmt(r.usd_per_gram_21k))], ["SYP per gram 21k", num(fmt(r.syp_per_gram_21k, 0))]]),
@@ -616,13 +737,13 @@ function rateForm(old) {
     "Save rate", async () => {
       const opt = (el, d, name) => el.value.trim() ? parseAmount(el.value, d, name) : null;
       const body = { syp_per_usd: opt(syp, 4, "SYP per USD"), usd_per_gram_21k: opt(gold, 4, "USD per gram"), syp_per_gram_21k: opt(sg, 2, "SYP per gram"), notes: note.value.trim() || null };
-      if (!date.value) throw new Error("Choose a date.");
-      if (!body.syp_per_usd && !body.usd_per_gram_21k) throw new Error("Enter SYP per USD or the USD gold price.");
+      if (!date.value) throw fail("Choose a date.");
+      if (!body.syp_per_usd && !body.usd_per_gram_21k) throw fail("Enter SYP per USD or the USD gold price.");
       if (body.syp_per_usd && !checkOldPounds(body.syp_per_usd)) return false;
       if (body.syp_per_gram_21k && !checkOldGoldPounds(body.syp_per_gram_21k)) return false;
       if (old) await write("exchange_rates", "PATCH", body, "rate_date=eq." + old.rate_date);
       else {
-        if (data.rates.some(r => r.rate_date === date.value)) throw new Error("This date already has a rate. Close this form and tap that date to edit it.");
+        if (data.rates.some(r => r.rate_date === date.value)) throw fail("This date already has a rate. Close this form and tap that date to edit it.");
         await write("exchange_rates", "POST", { rate_date: date.value, ...body });
       }
       return "Rate saved";
@@ -661,7 +782,7 @@ function monthTicks(t0, t1, max) {
   const every = Math.max(1, Math.ceil(months.length / max));
   return months.filter((_, i) => i % every === 0);
 }
-const monthName = t => new Date(t).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
+const monthName = t => new Date(t).toLocaleDateString(lang === "ar" ? "ar-u-nu-latn" : "en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
 function windowStart(months, last) {
   if (!months) return -Infinity;
   const d = new Date(last), day = d.getUTCDate();
@@ -678,7 +799,7 @@ function chartCard(spec, points, t0, t1) {
   const holder = h("div", { class: "plot" });
   card.append(h("div", { class: "readout", "aria-live": "polite" }, readValue, " ", readDate), holder,
     h("div", { class: "small muted" }, points.length > 1 ? ["Change in this period: ", num((change >= 0 ? "+" : "") + fmt(change, 1) + "%"), " · "] : "",
-      "Low ", num(fmt(Math.min(...values), spec.digits)), " · High ", num(fmt(Math.max(...values), spec.digits)), ` · ${points.length} dates`));
+      "Low ", num(fmt(Math.min(...values), spec.digits)), " · High ", num(fmt(Math.max(...values), spec.digits)), tf(" · {0} dates", points.length)));
   const show = p => { readValue.replaceChildren(num(fmt(p.v, spec.digits))); readDate.replaceChildren(num(p.d)); };
   show(last);
   chartDraws.push(() => {
@@ -689,7 +810,7 @@ function chartCard(spec, points, t0, t1) {
     const x = t => t1 === t0 ? L + (W - L - R) / 2 : L + (t - t0) / span * (W - L - R);
     const y = v => T + (y1 - v) / (y1 - y0) * (H - T - B);
     const root = svg("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: "img",
-      "aria-label": `${spec.title}, ${spec.unit}, ${first.d} to ${last.d}. Latest ${fmt(last.v, spec.digits)}. Use left and right arrow keys to read each date.` });
+      "aria-label": tf("{0}, {1}, {2} to {3}. Latest {4}. Use left and right arrow keys to read each date.", t(spec.title), t(spec.unit), first.d, last.d, fmt(last.v, spec.digits)) });
     ticks.forEach(v => root.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: y(v), y2: y(v) }),
       svg("text", { class: "axis", x: L - 6, y: y(v) + 4, "text-anchor": "end" }, shortNum(v))));
     let marks = monthTicks(t0, t1, Math.max(2, Math.floor((W - L - R) / 70)));
@@ -742,7 +863,7 @@ function viewCharts() {
   const t0 = toTime(inRange[0].rate_date);                        // all three charts share this time scale
   return [h("div", { class: "chips", role: "group", "aria-label": "Period" }, RANGES.map(([m, label]) => h("button", {
       "aria-pressed": String(ui.range === m), onclick: () => { ui.range = m; render(); } }, label))),
-    h("p", { class: "small muted" }, `${isoDay(t0)} to ${isoDay(t1)}. Tap or drag on a chart to read a date. A dashed line means no saved rate for more than 30 days. Lines between dates are not recorded rates. Periods count back from the latest saved rate. The Rates tab lists every value.`),
+    h("p", { class: "small muted" }, tf("{0} to {1}. Tap or drag on a chart to read a date. A dashed line means no saved rate for more than 30 days. Lines between dates are not recorded rates. Periods count back from the latest saved rate. The Rates tab lists every value.", isoDay(t0), isoDay(t1))),
     SERIES.map(s => chartCard(s, inRange.filter(r => r[s.key] !== null && r[s.key] !== undefined)
       .map(r => ({ d: r.rate_date, t: toTime(r.rate_date), v: Number(r[s.key]) })), t0, t1))];
 }
@@ -756,9 +877,9 @@ addEventListener("resize", () => {                                 // redraw whe
 
 /* ---------- Menu ---------- */
 function menu() {
-  openSheet("Menu", h("p", { class: "muted" }, "Signed in as " + (session.email || "")),
+  openSheet("Menu", h("p", { class: "muted" }, tf("Signed in as {0}", session.email || "")),
     h("p", { class: "small muted" }, isOwner ? "Owner: you can add and change data." : "View only: you can see the flats shared with you."),
-    h("div", { class: "actions" }, isOwner && h("button", { onclick: flatForm }, "Add a flat"),
+    h("div", { class: "actions" }, langButton(), isOwner && h("button", { onclick: flatForm }, "Add a flat"),
       isOwner && h("button", { onclick: accountsSheet }, "Accounts"),
       h("button", { onclick: passwordForm }, "Change password"),
       h("button", { class: "danger", onclick: () => { $sheet.close(); signOut(); } }, "Sign out")));
@@ -766,7 +887,7 @@ function menu() {
 function flatForm() {
   const name = h("input", { type: "text", dir: "auto", maxlength: 100 });
   formSheet("Add a flat", [field("Flat name", name)], "Add flat", async () => {
-    if (!name.value.trim()) throw new Error("Enter a name.");
+    if (!name.value.trim()) throw fail("Enter a name.");
     const [row] = await write("ledgers", "POST", { name: name.value.trim() });
     ui.flat = row.id;
     return "Flat added";
@@ -775,8 +896,8 @@ function flatForm() {
 function passwordForm() {
   const a = h("input", { type: "password", autocomplete: "new-password" }), b = h("input", { type: "password", autocomplete: "new-password" });
   formSheet("Change password", [field("New password", a), field("Repeat new password", b)], "Change password", async () => {
-    if (a.value.length < 8) throw new Error("Use at least 8 characters.");
-    if (a.value !== b.value) throw new Error("The two passwords are different.");
+    if (a.value.length < 8) throw fail("Use at least 8 characters.");
+    if (a.value !== b.value) throw fail("The two passwords are different.");
     await api("/auth/v1/user", { method: "PUT", body: { password: a.value } });
     return "Password changed";
   });
@@ -792,5 +913,6 @@ function keyProblem() {
     return "STOP: config.js contains a SECRET key. Remove it, revoke or replace that key in Supabase, and use the publishable key. A secret key bypasses all access rules.";
   return "";
 }
+applyLang();
 if (keyProblem()) $app.replaceChildren(h("div", { class: "login" }, h("h1", {}, "Flat Ledger setup"), h("p", { class: "notice" }, keyProblem())));
 else { session = loadSession(); session ? start() : showLogin(); }
