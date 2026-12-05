@@ -1,2 +1,0 @@
-export const URL_ = "https://hufdpvvdkydyhfgcdnmw.supabase.co";
-export const KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh1ZmRwdnZka3lkeWhmZ2Nkbm13Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE0ODcyOTQsImV4cCI6MjA4NzA2MzI5NH0.Fz7zeU5baGZ3NsihIsU3uE7J0nYqmSCQN4kcDaKD7Ig";
