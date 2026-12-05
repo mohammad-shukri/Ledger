@@ -1,6 +1,2 @@
-// Fill in the two values from your NEW Supabase project, then upload the folder.
-// Use the PUBLISHABLE key (or the legacy "anon" key). NEVER put a secret or service_role key here.
-window.LEDGER_CONFIG = {
-  url: "https://vigthqxlwvolzclbnxhx.supabase.co",
-  key: "sb_publishable_qxVhPmaw8qeONRknmICykg_RTzuPokx"
-};
+export const URL_ = "https://hufdpvvdkydyhfgcdnmw.supabase.co";
+export const KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh1ZmRwdnZka3lkeWhmZ2Nkbm13Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE0ODcyOTQsImV4cCI6MjA4NzA2MzI5NH0.Fz7zeU5baGZ3NsihIsU3uE7J0nYqmSCQN4kcDaKD7Ig";

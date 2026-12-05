@@ -1,26 +1,23 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
-<meta name="robots" content="noindex, nofollow">
-<meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#14423a">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Flat Ledger">
-<title>Flat Ledger</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supabase Ledger</title>
+<meta name="theme-color" content="#3f51b5">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div id="app"><p class="center muted">Loading…</p></div>
-<dialog id="sheet"></dialog>
-<div id="toast" role="status" aria-live="polite"></div>
-<noscript>This app needs JavaScript.</noscript>
-<script src="config.js"></script>
-<script src="app.js"></script>
+<main id="app"></main>
+<div class="fab" id="fab"></div>
+<nav>
+  <button id="tab0" class="on">☰ Balances</button>
+  <button id="tab1">⌂ Net Ref</button>
+</nav>
+<dialog id="dlg"></dialog>
+<div id="snack" class="snack" hidden></div>
+<script type="module" src="app.js"></script>
 </body>
 </html>
